@@ -144,6 +144,8 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
   const indRef = useRef(ind);
   const [legend, setLegend] = useState<Pt | null>(null);
   const [live, setLive] = useState<{ key: string; pt: Pt } | null>(null);
+  /** True when the newest candles are scrolled off the right edge. */
+  const [scrolledBack, setScrolledBack] = useState(false);
 
   const bars = useQuery({
     queryKey: ["bars", instrument.id, tf],
@@ -168,7 +170,8 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
       },
       grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
       rightPriceScale: { borderColor: C.border },
-      timeScale: { borderColor: C.border, timeVisible: true, secondsVisible: false },
+      // rightOffset: a few empty bars after the newest one, also used by "jump to latest".
+      timeScale: { borderColor: C.border, timeVisible: true, secondsVisible: false, rightOffset: 6 },
       crosshair: { mode: CrosshairMode.Normal },
     });
     const precision = decimals(instrument.tick_size);
@@ -206,6 +209,12 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
       vwap: mkLine(C.vwap),
       rsi: null,
     };
+    // scrollPosition() = bars between the newest candle and the right edge; negative when
+    // the newest candles are off-screen (the user scrolled back in time).
+    const timeScale = chart.timeScale();
+    timeScale.subscribeVisibleLogicalRangeChange(() =>
+      setScrolledBack(timeScale.scrollPosition() < -1),
+    );
     chart.subscribeCrosshairMove((param) => {
       const d = param.time ? (param.seriesData.get(candles) as CandlestickData | undefined) : undefined;
       if (!d) {
@@ -402,6 +411,16 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
 
       <div className="chart-body">
         <div ref={container} className="chart-canvas" />
+        {scrolledBack && (
+          <button
+            type="button"
+            className="jump-latest"
+            title="Scroll to the newest candles"
+            onClick={() => bundle.current?.chart.timeScale().scrollToRealTime()}
+          >
+            Latest »
+          </button>
+        )}
         {bars.isPending && <div className="chart-overlay muted">Loading {tf} history…</div>}
         {bars.isError && (
           <div className="chart-overlay error">Could not load history: {bars.error.message}</div>

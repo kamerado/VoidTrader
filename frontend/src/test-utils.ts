@@ -30,6 +30,26 @@ export class FakeSocket {
   }
 }
 
+/** The mocked chart's time axis, so tests can simulate scrolling. */
+export const fakeTimeScale = {
+  position: 0,
+  rangeHandlers: [] as (() => void)[],
+  setVisibleLogicalRange: vi.fn(),
+  scrollToRealTime: vi.fn(() => fakeTimeScale.scrollTo(0)),
+  scrollPosition: () => fakeTimeScale.position,
+  subscribeVisibleLogicalRangeChange: (h: () => void) => fakeTimeScale.rangeHandlers.push(h),
+  /** Simulate the user scrolling: negative = newest candles off-screen to the right. */
+  scrollTo(position: number) {
+    fakeTimeScale.position = position;
+    fakeTimeScale.rangeHandlers.forEach((h) => h());
+  },
+  reset() {
+    fakeTimeScale.position = 0;
+    fakeTimeScale.rangeHandlers = [];
+    fakeTimeScale.scrollToRealTime.mockClear();
+  },
+};
+
 /** lightweight-charts draws on <canvas>, which jsdom lacks — replace it with no-ops. */
 export function chartLibraryMock() {
   const scale = () => ({ applyOptions: vi.fn() });
@@ -46,7 +66,7 @@ export function chartLibraryMock() {
       priceScale: scale,
       subscribeCrosshairMove: vi.fn(),
       applyOptions: vi.fn(),
-      timeScale: () => ({ setVisibleLogicalRange: vi.fn() }),
+      timeScale: () => fakeTimeScale,
       panes: () => [],
       removeSeries: vi.fn(),
       removePane: vi.fn(),
