@@ -7,12 +7,21 @@ import {
   type Bar,
   type BarMessage,
   type FeedStatus,
+  type Fill,
+  type Order,
   type Snapshot,
   type Timeframe,
 } from "./api";
 
 export type ConnectionState = "idle" | "connecting" | "open" | "closed";
 type BarListener = (bar: Bar, closed: boolean) => void;
+
+/** Order/fill/balance updates for an account (see backend broker/notify.py). */
+export type AccountMessage =
+  | { type: "order"; order: Order }
+  | { type: "fill"; fill: Fill }
+  | { type: "account"; account_id: string };
+type AccountListener = (msg: AccountMessage) => void;
 
 const barKey = (id: string, tf: Timeframe) => `${id}|${tf}`;
 
@@ -26,10 +35,14 @@ export class StreamClient {
   private barRefs = new Map<string, number>();
   private quoteListeners = new Map<string, Set<() => void>>();
   private barListeners = new Map<string, Set<BarListener>>();
+  private accountListeners = new Map<string, Set<AccountListener>>();
   private statusListeners = new Set<() => void>();
   private stateListeners = new Set<() => void>();
 
   readonly quotes = new Map<string, Snapshot>();
+  /** Bumped on every quote update; lets views that watch many quotes re-render. */
+  quoteVersion = 0;
+  private quoteVersionListeners = new Set<() => void>();
   statuses: Record<string, FeedStatus> = {};
   state: ConnectionState = "idle";
   /** Increments on every successful (re)connect — lets views refetch history to fill gaps. */
@@ -91,6 +104,25 @@ export class StreamClient {
     };
   }
 
+  subscribeAccount(accountId: string, listener: AccountListener): () => void {
+    let set = this.accountListeners.get(accountId);
+    if (!set) this.accountListeners.set(accountId, (set = new Set()));
+    set.add(listener);
+    if (set.size === 1) this.send({ action: "subscribe_account", account_id: accountId });
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) {
+        this.accountListeners.delete(accountId);
+        this.send({ action: "unsubscribe_account", account_id: accountId });
+      }
+    };
+  }
+
+  onAnyQuote(listener: () => void): () => void {
+    this.quoteVersionListeners.add(listener);
+    return () => this.quoteVersionListeners.delete(listener);
+  }
+
   onStatus(listener: () => void): () => void {
     this.statusListeners.add(listener);
     return () => this.statusListeners.delete(listener);
@@ -144,6 +176,9 @@ export class StreamClient {
       const [id, tf] = key.split("|");
       this.send({ action: "subscribe_bars", instrument_id: id, timeframe: tf });
     }
+    for (const accountId of this.accountListeners.keys()) {
+      this.send({ action: "subscribe_account", account_id: accountId });
+    }
   }
 
   private handle(raw: string): void {
@@ -164,6 +199,8 @@ export class StreamClient {
         const q = msg as Snapshot;
         this.quotes.set(q.instrument_id, q);
         this.quoteListeners.get(q.instrument_id)?.forEach((l) => l());
+        this.quoteVersion++;
+        this.quoteVersionListeners.forEach((l) => l());
         break;
       }
       case "bar": {
@@ -171,6 +208,15 @@ export class StreamClient {
         this.barListeners.get(barKey(b.instrument_id, b.timeframe))?.forEach((l) =>
           l(b.bar, b.closed),
         );
+        break;
+      }
+      case "order":
+      case "fill":
+      case "account": {
+        const m = msg as AccountMessage;
+        const accountId =
+          m.type === "order" ? m.order.account_id : m.type === "fill" ? m.fill.account_id : m.account_id;
+        this.accountListeners.get(accountId)?.forEach((l) => l(m));
         break;
       }
       case "status": {

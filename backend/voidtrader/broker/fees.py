@@ -36,5 +36,5 @@ class FeeSchedule:
             if fee > 0:
                 fee = max(fee, self.equity_min)
                 fee = min(fee, notional * Decimal("0.01"))  # common 1%-of-trade cap
-        # Brokers round fees up to the cent.
+        # Rounded to the nearest cent (halves up); the UI estimate uses the same rule.
         return fee.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

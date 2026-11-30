@@ -9,11 +9,12 @@ prices, and tracks a **fake balance** that rises and falls with your trades. It 
 No real money is ever involved.
 
 ## Status
-✅ **Phase 2 (simulated broker) complete.** Live market data (Coinbase crypto, Alpaca US stocks),
-watchlists and live charts, plus a paper broker: $100,000 fake balance, market/limit/stop/stop-limit
-orders filled against the real bid/ask, positions with FIFO cost basis, realized/unrealized P&L, and
-a double-entry ledger that reconciles to the cent.
-Next: Phase 3 (the trading UI: order ticket, positions, orders, portfolio). See the [roadmap](docs/05-roadmap.md).
+🎯 **MVP reached — Phase 3 (trading UI) complete.** Live market data (Coinbase crypto, Alpaca US stocks),
+live charts with indicators, and a full paper-trading workflow: order ticket with exact cost/fee estimates,
+orders drawn on the chart (drag to modify), positions with live P&L, order history and fills, toasts,
+portfolio page with a P&L curve, and multiple paper accounts.
+Next: Phase 4 (realism: market sessions/holidays, margin & short selling, bracket/OCO/trailing orders,
+corporate actions, partial fills). See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
 
@@ -62,19 +63,17 @@ The free plan streams the **IEX** exchange only (real prices, but ~2–3% of US 
 wider and volume smaller than on a real broker). `VT_ALPACA_FEED=sip` switches to the paid
 consolidated feed. Details: [docs/02-market-data.md](docs/02-market-data.md).
 
-### Trying the broker before the trading UI exists
+### Trading
 
-Until Phase 3 adds the order ticket, trade from the interactive API docs:
+Open <http://localhost:8080>. The **Trade** page has the chart, the order ticket (right), your watchlist,
+and the account panel (bottom: positions, orders, history, fills).
 
-1. Open <http://localhost:8000/api/v1/docs>, click **Authorize**, paste your `VT_API_KEY`.
-2. `GET /accounts` → copy the id of the **Paper** account.
-3. `GET /instruments?q=BTC-USD` → copy the instrument id.
-4. `POST /orders` with e.g. `{"account_id": "…", "instrument_id": "…", "side": "buy", "qty": "0.01"}`.
-5. `GET /accounts/{id}`, `/positions`, `/orders`, `/fills`, `/activity` show the result.
-
-Rules worth knowing: market orders fill at the ask (buys) / bid (sells) and are refused when the quote
-is stale or the spread is over 5% (use a limit order); crypto pays 0.60% taker / 0.40% maker fees;
-cash accounts can't short or borrow; `POST /accounts/{id}/reset` starts over.
+- **Place orders** from the ticket. Market orders fill at the ask (buy) / bid (sell); they're refused when the
+  quote is stale or the spread is over 5% — use a limit order then. Crypto pays 0.60% taker / 0.40% maker.
+- **Alt+click** the chart to use that price in the ticket. **Drag** an order line on the chart to move the order.
+- **B** / **S** switch the ticket between buy and sell; **/** jumps to symbol search.
+- **Portfolio** shows your P&L curve and allocation, and manages paper accounts (create, deposit, reset, delete).
+- Everything is also available through the REST API (<http://localhost:8000/api/v1/docs>).
 
 ### How live data flows
 

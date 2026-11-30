@@ -58,7 +58,10 @@ export function chartLibraryMock() {
     update: vi.fn(),
     applyOptions: vi.fn(),
     priceScale: scale,
-    createPriceLine: vi.fn(),
+    createPriceLine: vi.fn(() => ({ applyOptions: vi.fn() })),
+    removePriceLine: vi.fn(),
+    priceToCoordinate: vi.fn(() => null),
+    coordinateToPrice: vi.fn(() => null),
   });
   return {
     createChart: () => ({
@@ -75,8 +78,9 @@ export function chartLibraryMock() {
     CandlestickSeries: {},
     HistogramSeries: {},
     LineSeries: {},
+    BaselineSeries: {},
     CrosshairMode: { Normal: 0 },
-    LineStyle: { Dashed: 2 },
+    LineStyle: { Solid: 0, Dotted: 1, Dashed: 2, LargeDashed: 3, SparseDotted: 4 },
     TickMarkType: { Year: 0, Month: 1, DayOfMonth: 2, Time: 3, TimeWithSeconds: 4 },
   };
 }

@@ -56,14 +56,26 @@ correctly refused the order).
 market orders outside market hours are refused rather than queued for the open; USD-quoted
 instruments only (no FX conversion yet); holidays not modelled for DAY expiry; no fat-finger price collars.
 
-## Phase 3: Trading UI → 🎯 MVP
-- Order ticket (side, type, qty / $ notional, limit/stop prices, TIF, estimated cost, buying power)
-- Click-to-trade from chart, order lines on chart (drag to modify)
-- Panels: **Positions**, **Open Orders**, **Order History**, **Fills/Trade blotter**, **Account summary**
-- Portfolio page: equity curve, allocation, daily P&L
-- Notifications (fills, rejects), keyboard shortcuts, multi-panel resizable layout
+## Phase 3: Trading UI → 🎯 MVP ✅ (done 2026-11-30)
+- Order ticket: buy/sell, market/limit/stop/stop-limit, quantity or $ amount, Bid/Ask/Last quick-fill, TIF, live
+  estimate of price, fee (same rounding as the server), cost/proceeds and buying power; mirrors every server check
+  (lot/tick multiples, stale quote, wide spread, short selling, buying power) before you submit
+- Chart: working orders as BUY/SELL LMT/STP lines and the position's average cost; **drag an order line to move it**;
+  **Alt+click** the chart to put that price in the ticket
+- Account panel under the chart (resizable): Positions (live P&L at the bid, one-click Close with confirm), Orders
+  (cancel, click a price to edit it), History (with reject reasons), Fills; live summary strip
+- Toasts for fills, rejections, expiries and system cancels (from the account stream)
+- Portfolio page: summary cards, P&L curve (1D–All, from one-a-minute equity snapshots), allocation, account manager
+  (create, rename, deposit/withdraw, reset, delete)
+- Top bar account switcher with live equity and today's P&L; keyboard shortcuts B / S (side) and / (symbol search)
 
 **Done when:** practicing trading feels like a real platform for crypto and US stocks. **This is the MVP.**
+✔ Verified live on 2026-11-30 with Coinbase prices: market buy from the ticket → fill toast, position with live P&L
+and average-cost line; Alt+click limit order → order line; dragged the line → order replaced; canceled; closed the
+position from the panel → realized P&L; Portfolio page and account switching.
+
+*Not yet / follow-ups:* extended-hours shading for stocks (needs the Phase 4 calendar); bracket/OCO orders from the
+ticket (Phase 4 order types); keyboard-driven order entry beyond B/S.
 
 ## Phase 4: Realism pack
 - US equity **sessions & calendar**: pre/regular/after-hours, holidays, early closes, `extended_hours` flag, DAY expiry

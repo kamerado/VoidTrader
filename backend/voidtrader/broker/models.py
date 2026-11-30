@@ -232,3 +232,17 @@ class Fill(Base):
     realized_pnl: Mapped[Decimal | None] = mapped_column(DecimalType())  # sells only
 
     order: Mapped[Order] = relationship(lazy="raise")
+
+
+class EquitySnapshot(Base):
+    """Account value over time (recorded every minute by the worker) for equity curves."""
+
+    __tablename__ = "equity_snapshots"
+    __table_args__ = (Index("ix_equity_account_ts", "account_id", "ts"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    ts: Mapped[datetime] = mapped_column(UTCDateTime())
+    equity: Mapped[Decimal] = mapped_column(DecimalType())
+    cash: Mapped[Decimal] = mapped_column(DecimalType())
+    capital: Mapped[Decimal] = mapped_column(DecimalType())  # net deposits at that time

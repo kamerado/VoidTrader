@@ -26,8 +26,9 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from voidtrader.broker.config import BrokerConfig
+from voidtrader.broker.config import BrokerConfig, QuoteView
 from voidtrader.broker.engine import SimExchange
+from voidtrader.broker.equity import held_instrument_ids, record_snapshots
 from voidtrader.core.clock import Clock, LiveClock
 from voidtrader.marketdata import keys
 from voidtrader.marketdata.bars import BarBuilder, BarUpdate
@@ -172,6 +173,8 @@ class MarketDataWorker:
             wanted.add(str(key).rsplit(":", 1)[-1])
         if self.exchange is not None:  # working orders need prices to fill
             wanted |= self.exchange.instrument_ids()
+            async with self.sessionmaker() as session:  # positions need live P&L
+                wanted |= await held_instrument_ids(session)
         return wanted
 
     async def reconcile(self) -> None:
@@ -258,6 +261,21 @@ class MarketDataWorker:
                 await upsert_bars(session, iid, tf, bars, "live", overwrite=False)
             await session.commit()
 
+    async def snapshot_equity(self) -> None:
+        """Record every account's value (for equity curves and today's P&L)."""
+        if self.exchange is None:
+            return
+
+        def quote_for(iid: str) -> QuoteView | None:
+            t = self.tracked.get(iid)
+            if t is None:
+                return None
+            snap = t.snapshot
+            return QuoteView(snap.bid, snap.ask, snap.last, snap.quote_ts)
+
+        async with self.sessionmaker() as session:
+            await record_snapshots(session, quote_for, self.exchange.cfg, self.clock.now())
+
     async def _every(self, interval: float, fn: Any, name: str) -> None:
         while True:
             await asyncio.sleep(interval)
@@ -303,6 +321,7 @@ class MarketDataWorker:
                 tg.create_task(self._reconcile_loop())
                 if self.exchange is not None:
                     tg.create_task(self.exchange.run())
+                    tg.create_task(self._every(60.0, self.snapshot_equity, "equity"))
                 tg.create_task(self._control_loop())
                 tg.create_task(self._every(self.publish_interval, self.publish, "publish"))
                 tg.create_task(self._every(self.persist_interval, self.persist, "persist"))

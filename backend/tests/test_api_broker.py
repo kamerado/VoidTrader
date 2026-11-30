@@ -168,3 +168,76 @@ async def test_trade_round_trip_through_api_and_engine(client):
         "39.4",
     )
     assert (await client.get(f"/api/v1/accounts/{acct['id']}/positions")).json() == []
+
+
+async def test_rename_and_delete_accounts(client):
+    a = await new_account(client)
+    b = await new_account(client)
+    r = await client.patch(f"/api/v1/accounts/{a['id']}", json={"name": "Swing trades"})
+    assert r.json()["name"] == "Swing trades"
+
+    aapl = await find(client, "AAPL")
+    order = (
+        await client.post(
+            "/api/v1/orders",
+            json={
+                "account_id": b["id"],
+                "instrument_id": aapl["id"],
+                "side": "buy",
+                "type": "limit",
+                "qty": "1",
+                "limit_price": "100",
+            },
+        )
+    ).json()
+    assert (await client.delete(f"/api/v1/accounts/{b['id']}")).status_code == 204
+    assert (await client.get(f"/api/v1/accounts/{b['id']}")).status_code == 404
+    assert (await client.get(f"/api/v1/orders/{order['id']}")).status_code == 404  # cascaded
+    assert (await client.delete(f"/api/v1/accounts/{a['id']}")).status_code == 409  # last one
+
+
+async def test_equity_history_day_pnl_and_snapshots(client):
+    from datetime import timedelta
+
+    from voidtrader.broker.config import QuoteView
+    from voidtrader.broker.equity import record_snapshots
+    from voidtrader.broker.models import EquitySnapshot
+
+    acct = await new_account(client)
+    assert acct["day_pnl"] is None  # no history yet
+
+    app = client.app
+    now = app.state.clock.now()
+    async with app.state.sessionmaker() as s:
+        for hours_ago, equity in ((30, "99000"), (20, "99500"), (2, "100200")):
+            s.add(
+                EquitySnapshot(
+                    account_id=acct["id"],
+                    ts=now - timedelta(hours=hours_ago),
+                    equity=D(equity),
+                    cash=D(equity),
+                    capital=D(100_000),
+                )
+            )
+        await s.commit()
+        n = await record_snapshots(
+            s, lambda iid: QuoteView(None, None, None, None), app.state.broker_cfg, now
+        )
+    assert n == 1
+
+    pts = (await client.get(f"/api/v1/accounts/{acct['id']}/equity", params={"range": "1d"})).json()
+    assert [p["equity"] for p in pts] == ["99500", "100200", "100000", "100000"]  # + live point
+    assert pts[1]["pnl"] == "200"
+    all_pts = (
+        await client.get(f"/api/v1/accounts/{acct['id']}/equity", params={"range": "all"})
+    ).json()
+    assert len(all_pts) == 5
+    summary = (await client.get(f"/api/v1/accounts/{acct['id']}")).json()
+    assert summary["day_pnl"] is not None
+    listed = next(a for a in (await client.get("/api/v1/accounts")).json() if a["id"] == acct["id"])
+    assert listed["day_pnl"] == summary["day_pnl"]  # the list endpoint (used by the UI) too
+
+
+async def test_broker_config(client):
+    cfg = (await client.get("/api/v1/broker/config")).json()
+    assert cfg["crypto_taker_bps"] == "60" and cfg["max_spread_pct"] == "5"

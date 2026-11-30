@@ -196,3 +196,155 @@ export const api = {
       method: "DELETE",
     }),
 };
+
+// ------------------------------------------------------------------ broker
+
+export type Side = "buy" | "sell";
+export type OrderType = "market" | "limit" | "stop" | "stop_limit";
+export type TimeInForce = "day" | "gtc" | "ioc" | "fok";
+export type OrderStatus = "new" | "partially_filled" | "filled" | "canceled" | "expired" | "rejected";
+export const OPEN_STATUSES: OrderStatus[] = ["new", "partially_filled"];
+
+export interface Account {
+  id: string;
+  name: string;
+  type: string;
+  base_currency: string;
+  starting_balance: string;
+  cash: string;
+  reserved: string;
+  buying_power: string;
+  positions_value: string;
+  equity: string;
+  capital: string;
+  realized_pnl: string;
+  unrealized_pnl: string;
+  total_pnl: string;
+  day_pnl: string | null;
+}
+
+export interface Position {
+  instrument: Instrument;
+  qty: string;
+  avg_price: string;
+  cost_basis: string;
+  mark_price: string | null;
+  market_value: string | null;
+  unrealized_pnl: string | null;
+  unrealized_pnl_pct: string | null;
+  opened_at: string;
+}
+
+export interface Order {
+  id: string;
+  client_order_id: string;
+  account_id: string;
+  instrument_id: string;
+  symbol: string;
+  side: Side;
+  type: OrderType;
+  tif: TimeInForce;
+  qty: string;
+  filled_qty: string;
+  limit_price: string | null;
+  stop_price: string | null;
+  avg_fill_price: string | null;
+  status: OrderStatus;
+  triggered: boolean;
+  reject_reason: string | null;
+  source: string;
+  created_at: string | null;
+  updated_at: string | null;
+  expires_at: string | null;
+  closed_at: string | null;
+}
+
+export interface Fill {
+  id: string;
+  order_id: string;
+  account_id: string;
+  instrument_id: string;
+  symbol: string;
+  ts: string | null;
+  side: Side;
+  qty: string;
+  price: string;
+  notional: string;
+  commission: string;
+  liquidity: "maker" | "taker";
+  realized_pnl: string | null;
+}
+
+export interface ActivityEntry {
+  ts: string;
+  kind: string;
+  ledger: string;
+  amount: string;
+  currency: string;
+  memo: string | null;
+  instrument_id: string | null;
+  order_id: string | null;
+  fill_id: string | null;
+}
+
+export interface EquityPoint {
+  t: string;
+  equity: string;
+  pnl: string;
+}
+
+export interface BrokerConfig {
+  crypto_taker_bps: string;
+  crypto_maker_bps: string;
+  equity_per_share: string;
+  equity_min_commission: string;
+  max_quote_age: number;
+  max_spread_pct: string;
+  market_buffer_pct: string;
+}
+
+export interface OrderRequest {
+  account_id: string;
+  instrument_id: string;
+  side: Side;
+  type: OrderType;
+  qty: string;
+  tif: TimeInForce;
+  limit_price?: string;
+  stop_price?: string;
+  client_order_id?: string;
+  source?: "ui" | "api" | "bot";
+}
+
+export type EquityRange = "1d" | "1w" | "1m" | "3m" | "all";
+
+export const broker = {
+  config: (signal?: AbortSignal) => apiFetch<BrokerConfig>("/broker/config", { signal }),
+  accounts: (signal?: AbortSignal) => apiFetch<Account[]>("/accounts", { signal }),
+  account: (id: string, signal?: AbortSignal) => apiFetch<Account>(`/accounts/${id}`, { signal }),
+  createAccount: (name: string, starting_balance: string) =>
+    apiFetch<Account>("/accounts", { method: "POST", body: { name, starting_balance } }),
+  renameAccount: (id: string, name: string) =>
+    apiFetch<Account>(`/accounts/${id}`, { method: "PATCH", body: { name } }),
+  deleteAccount: (id: string) => apiFetch<void>(`/accounts/${id}`, { method: "DELETE" }),
+  deposit: (id: string, amount: string) =>
+    apiFetch<Account>(`/accounts/${id}/deposit`, { method: "POST", body: { amount } }),
+  reset: (id: string) => apiFetch<Account>(`/accounts/${id}/reset`, { method: "POST" }),
+  positions: (id: string, signal?: AbortSignal) =>
+    apiFetch<Position[]>(`/accounts/${id}/positions`, { signal }),
+  activity: (id: string, signal?: AbortSignal) =>
+    apiFetch<ActivityEntry[]>(`/accounts/${id}/activity`, { params: { limit: 200 }, signal }),
+  equity: (id: string, range: EquityRange, signal?: AbortSignal) =>
+    apiFetch<EquityPoint[]>(`/accounts/${id}/equity`, { params: { range }, signal }),
+  orders: (accountId: string, status: "open" | "closed" | "all", signal?: AbortSignal) =>
+    apiFetch<Order[]>("/orders", {
+      params: { account_id: accountId, status, limit: 200 },
+      signal,
+    }),
+  fills: (accountId: string, signal?: AbortSignal) =>
+    apiFetch<Fill[]>("/fills", { params: { account_id: accountId, limit: 200 }, signal }),
+  placeOrder: (req: OrderRequest) => apiFetch<Order>("/orders", { method: "POST", body: req }),
+  cancelOrder: (id: string) => apiFetch<Order>(`/orders/${id}`, { method: "DELETE" }),
+  replaceOrder: (id: string, body: { qty?: string; limit_price?: string; stop_price?: string }) =>
+    apiFetch<Order>(`/orders/${id}`, { method: "PATCH", body }),
+};

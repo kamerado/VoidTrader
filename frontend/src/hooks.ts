@@ -27,3 +27,23 @@ export function useStreamState(): { state: ConnectionState; generation: number }
   );
   return { state, generation: stream.generation };
 }
+
+/** Re-renders whenever any subscribed quote changes; read prices from ``stream.quotes``.
+ *  Subscribes to every id in ``instrumentIds`` while mounted. */
+export function useLiveQuotes(instrumentIds: string[]): Map<string, Snapshot> {
+  const key = [...instrumentIds].sort().join(",");
+  const subscribe = useCallback(
+    (cb: () => void) => {
+      const ids = key ? key.split(",") : [];
+      const unsubs = ids.map((id) => stream.subscribeQuote(id, () => {}));
+      const off = stream.onAnyQuote(cb);
+      return () => {
+        off();
+        unsubs.forEach((u) => u());
+      };
+    },
+    [key],
+  );
+  useSyncExternalStore(subscribe, () => stream.quoteVersion);
+  return stream.quotes;
+}

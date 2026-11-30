@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -24,6 +24,7 @@ from voidtrader.api.schemas import DecimalStr, InstrumentOut
 from voidtrader.broker import accounts as acct_svc
 from voidtrader.broker import oms
 from voidtrader.broker.config import BrokerConfig, QuoteView
+from voidtrader.broker.equity import day_start_baseline, equity_history
 from voidtrader.broker.models import (
     OPEN_STATUSES,
     Account,
@@ -125,6 +126,29 @@ class AccountOut(BaseModel):
     realized_pnl: DecimalStr
     unrealized_pnl: DecimalStr
     total_pnl: DecimalStr = Field(description="Equity - net deposits")
+    day_pnl: DecimalStr | None = Field(
+        description="P&L since midnight New York time, excluding deposits (None: no history yet)"
+    )
+
+
+class AccountRenameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+class EquityPointOut(BaseModel):
+    t: datetime
+    equity: DecimalStr
+    pnl: DecimalStr = Field(description="Equity - net deposits at that time")
+
+
+class BrokerConfigOut(BaseModel):
+    crypto_taker_bps: DecimalStr
+    crypto_maker_bps: DecimalStr
+    equity_per_share: DecimalStr
+    equity_min_commission: DecimalStr
+    max_quote_age: float
+    max_spread_pct: DecimalStr
+    market_buffer_pct: DecimalStr
 
 
 class PositionOut(BaseModel):
@@ -228,9 +252,10 @@ class ActivityOut(BaseModel):
     fill_id: str | None
 
 
-def _account_out(v: acct_svc.AccountValue) -> AccountOut:
+def _account_out(v: acct_svc.AccountValue, day_pnl: Decimal | None = None) -> AccountOut:
     a = v.account
     return AccountOut(
+        day_pnl=day_pnl,
         id=a.id,
         name=a.name,
         type=a.type.value,
@@ -262,15 +287,19 @@ async def _valued(request: Request, session: SessionDep, acct: Account) -> acct_
     return await acct_svc.value_account(session, acct, quotes, _cfg(request))
 
 
+async def _summary(request: Request, session: SessionDep, acct: Account) -> AccountOut:
+    v = await _valued(request, session, acct)
+    base = await day_start_baseline(session, acct, _clock(request).now())
+    day = None if base is None else (v.equity - v.capital) - (base[0] - base[1])
+    return _account_out(v, day)
+
+
 # --------------------------------------------------------------------------- accounts
 
 
 @router.get("/accounts", response_model=list[AccountOut])
 async def list_accounts(request: Request, session: SessionDep) -> list[AccountOut]:
-    return [
-        _account_out(await _valued(request, session, a))
-        for a in await acct_svc.list_accounts(session)
-    ]
+    return [await _summary(request, session, a) for a in await acct_svc.list_accounts(session)]
 
 
 @router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED)
@@ -278,12 +307,76 @@ async def create_account(body: AccountIn, request: Request, session: SessionDep)
     acct = await acct_svc.create_account(
         session, body.name, body.starting_balance, _clock(request).now()
     )
-    return _account_out(await _valued(request, session, acct))
+    return await _summary(request, session, acct)
 
 
 @router.get("/accounts/{account_id}", response_model=AccountOut)
 async def get_account(account_id: str, request: Request, session: SessionDep) -> AccountOut:
-    return _account_out(await _valued(request, session, await _account(session, account_id)))
+    return await _summary(request, session, await _account(session, account_id))
+
+
+@router.patch("/accounts/{account_id}", response_model=AccountOut)
+async def rename_account(
+    account_id: str, body: AccountRenameIn, request: Request, session: SessionDep
+) -> AccountOut:
+    acct = await _account(session, account_id)
+    acct.name = body.name.strip()
+    await session.commit()
+    return await _summary(request, session, acct)
+
+
+@router.delete("/accounts/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_account(account_id: str, request: Request, session: SessionDep) -> Response:
+    """Permanently delete an account and all its orders, fills and history."""
+    acct = await _account(session, account_id)
+    if len(await acct_svc.list_accounts(session)) <= 1:
+        raise HTTPException(status.HTTP_409_CONFLICT, "cannot delete the only account")
+    open_ids = list(
+        (
+            await session.execute(
+                select(Order.id).where(Order.account_id == acct.id, Order.status.in_(OPEN_STATUSES))
+            )
+        ).scalars()
+    )
+    await session.delete(acct)  # orders, fills, ledger, positions cascade in the database
+    await session.commit()
+    for oid in open_ids:  # let the fill engine drop them from its book
+        await notify_engine(request.app.state.redis, oid)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/accounts/{account_id}/equity", response_model=list[EquityPointOut])
+async def account_equity(
+    account_id: str,
+    request: Request,
+    session: SessionDep,
+    range_: Annotated[Literal["1d", "1w", "1m", "3m", "all"], Query(alias="range")] = "1w",
+) -> list[EquityPointOut]:
+    """Equity over time (one snapshot a minute, thinned to <=500 points), plus a live point."""
+    acct = await _account(session, account_id)
+    now = _clock(request).now()
+    days = {"1d": 1, "1w": 7, "1m": 30, "3m": 90}.get(range_)
+    since = now - timedelta(days=days) if days else None
+    rows = await equity_history(session, acct.id, since)
+    points = [EquityPointOut(t=r.ts, equity=r.equity, pnl=r.equity - r.capital) for r in rows]
+    v = await _valued(request, session, acct)
+    points.append(EquityPointOut(t=now, equity=v.equity, pnl=v.total_pnl))
+    return points
+
+
+@router.get("/broker/config", response_model=BrokerConfigOut)
+async def broker_config(request: Request) -> BrokerConfigOut:
+    """Fee schedule and order limits, so clients can estimate costs exactly as the engine."""
+    cfg = _cfg(request)
+    return BrokerConfigOut(
+        crypto_taker_bps=cfg.fees.crypto_taker_bps,
+        crypto_maker_bps=cfg.fees.crypto_maker_bps,
+        equity_per_share=cfg.fees.equity_per_share,
+        equity_min_commission=cfg.fees.equity_min,
+        max_quote_age=cfg.max_quote_age,
+        max_spread_pct=cfg.max_spread_pct,
+        market_buffer_pct=cfg.market_buffer_pct,
+    )
 
 
 @router.post("/accounts/{account_id}/deposit", response_model=AccountOut)

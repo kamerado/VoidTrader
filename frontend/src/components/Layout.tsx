@@ -6,6 +6,8 @@ import { useAuth } from "../auth";
 import { SOURCE_LABEL } from "../format";
 import { useFeedStatuses, useStreamState } from "../hooks";
 import { stream } from "../stream";
+import { AccountProvider, useAccount } from "../account";
+import { liveSummary, money, useLivePositions } from "./AccountPanel";
 
 const NAV = [
   { to: "/trade", label: "Trade" },
@@ -84,33 +86,74 @@ export function Layout() {
   }, [apiKey]);
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <img src="/favicon.svg" alt="" width={22} height={22} />
-          VoidTrader
-          <span className="badge">PAPER</span>
-        </div>
-        <nav className="nav">
-          {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} className={({ isActive }) => (isActive ? "active" : "")}>
-              {n.label}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="topbar-right">
-          <span className="hide-narrow feeds">
-            <FeedBadges />
-          </span>
-          <HealthDot />
-          <button className="btn-ghost" onClick={logout}>
-            Sign out
-          </button>
-        </div>
-      </header>
-      <main className="content">
-        <Outlet />
-      </main>
+    <AccountProvider>
+      <div className="app">
+        <header className="topbar">
+          <div className="brand">
+            <img src="/favicon.svg" alt="" width={22} height={22} />
+            VoidTrader
+            <span className="badge">PAPER</span>
+          </div>
+          <nav className="nav">
+            {NAV.map((n) => (
+              <NavLink
+                key={n.to}
+                to={n.to}
+                className={({ isActive }) => (isActive ? "active" : "")}
+              >
+                {n.label}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="topbar-right">
+            <AccountSwitcher />
+            <span className="hide-narrow feeds">
+              <FeedBadges />
+            </span>
+            <HealthDot />
+            <button className="btn-ghost" onClick={logout}>
+              Sign out
+            </button>
+          </div>
+        </header>
+        <main className="content">
+          <Outlet />
+        </main>
+      </div>
+    </AccountProvider>
+  );
+}
+
+/** Account picker with live equity and today's P&L. */
+function AccountSwitcher() {
+  const { accounts, account, select } = useAccount();
+  const live = useLivePositions(account?.id) ?? [];
+  if (!accounts || !account) return null;
+  const s = liveSummary(account, live);
+  return (
+    <div className="account-switcher">
+      <select
+        value={account.id}
+        onChange={(e) => select(e.target.value)}
+        aria-label="Paper account"
+      >
+        {accounts.map((a) => (
+          <option key={a.id} value={a.id}>
+            {a.name}
+          </option>
+        ))}
+      </select>
+      <span className="acct-equity" title="Equity (live)">
+        {money(s.equity)}
+      </span>
+      {s.day !== null && (
+        <span
+          className={`small ${s.day > 0 ? "up" : s.day < 0 ? "down" : "muted"}`}
+          title="Today's P&L"
+        >
+          {money(s.day, true)}
+        </span>
+      )}
     </div>
   );
 }

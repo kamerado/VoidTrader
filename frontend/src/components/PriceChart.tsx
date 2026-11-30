@@ -22,6 +22,7 @@ import { useFeedStatuses, useQuote, useStreamState } from "../hooks";
 import { ema, rsi, sma, vwap, type OhlcvPoint, type Series } from "../indicators";
 import { stream } from "../stream";
 import { usePersistentState, usePersistentString } from "../usePersistentState";
+import { useOrderLines } from "./useOrderLines";
 
 // Chart values are floats for drawing only; prices shown as text use the exact strings.
 
@@ -229,6 +230,9 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
       bundle.current = null;
     };
   }, [instrument.id, instrument.tick_size]);
+
+  // Working orders / average cost as lines; drag to modify; Alt+click → ticket price.
+  useOrderLines(bundle, container, instrument);
 
   // ---------------------------------------------------------------- helpers
   const redrawIndicators = (onlyLast: boolean) => {

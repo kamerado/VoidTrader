@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Instrument } from "../api";
 import { fakeTimeScale } from "../test-utils";
+import { AccountProvider } from "../account";
+import { ToastProvider } from "../toast";
 import { PriceChart } from "./PriceChart";
 
 vi.mock("lightweight-charts", async () => (await import("../test-utils")).chartLibraryMock());
@@ -17,14 +19,14 @@ const BTC: Instrument = {
 
 beforeEach(() => {
   fakeTimeScale.reset();
-  vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) =>
     Promise.resolve(
       new Response(
-        JSON.stringify({
+        new URL(String(input)).pathname.endsWith("/bars") ? JSON.stringify({
           instrument_id: "btc", symbol: "BTC-USD", timeframe: "5m", source: "coinbase",
           errors: [],
           bars: [{ t: "2026-01-02T10:00:00Z", o: "1", h: "2", l: "0.5", c: "1.5", v: "3", n: 1 }],
-        }),
+        }) : "[]",
       ),
     ),
   );
@@ -37,7 +39,11 @@ describe("PriceChart jump to latest", () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <PriceChart instrument={BTC} />
+        <ToastProvider>
+          <AccountProvider>
+            <PriceChart instrument={BTC} />
+          </AccountProvider>
+        </ToastProvider>
       </QueryClientProvider>,
     );
     await screen.findByRole("heading", { name: "BTC-USD" });

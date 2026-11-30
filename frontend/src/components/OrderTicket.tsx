@@ -1,0 +1,308 @@
+import { useMutation } from "@tanstack/react-query";
+import { useEffect, useState, type FormEvent } from "react";
+import {
+  ApiError,
+  broker,
+  type Instrument,
+  type OrderType,
+  type Side,
+  type TimeInForce,
+} from "../api";
+import { describeOrder, useAccount, useBrokerConfig, useOrders, usePositions } from "../account";
+import { formatDecimal } from "../format";
+import { useQuote } from "../hooks";
+import { estimate, isDecimal, qtyFromNotional, validateTicket } from "../ticket";
+import { useToast } from "../toast";
+
+export const TICKET_PRICE_EVENT = "vt:ticket-price";
+export const TICKET_SIDE_EVENT = "vt:ticket-side";
+
+/** Ask the ticket to use a price (e.g. Alt+click on the chart). */
+export function sendPriceToTicket(price: string) {
+  window.dispatchEvent(new CustomEvent(TICKET_PRICE_EVENT, { detail: price }));
+}
+
+const TYPES: { value: OrderType; label: string }[] = [
+  { value: "market", label: "Market" },
+  { value: "limit", label: "Limit" },
+  { value: "stop", label: "Stop" },
+  { value: "stop_limit", label: "Stop limit" },
+];
+
+const TIF_LABEL: Record<TimeInForce, string> = {
+  day: "Day",
+  gtc: "Good 'til canceled",
+  ioc: "Immediate or cancel",
+  fok: "Fill or kill",
+};
+
+const money = (n: number | null) =>
+  n === null
+    ? "—"
+    : n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function OrderTicket({ instrument }: { instrument: Instrument }) {
+  const notify = useToast();
+  const { account } = useAccount();
+  const quote = useQuote(instrument.id);
+  const { data: cfg } = useBrokerConfig();
+  const { data: positions } = usePositions(account?.id);
+  const { data: openOrders } = useOrders(account?.id, "open");
+
+  const [side, setSide] = useState<Side>("buy");
+  const [type, setType] = useState<OrderType>("market");
+  const [mode, setMode] = useState<"qty" | "usd">("qty");
+  const [amount, setAmount] = useState("");
+  const [limit, setLimit] = useState("");
+  const [stop, setStop] = useState("");
+  const [tif, setTif] = useState<TimeInForce>("day");
+
+  // Chart Alt+click and keyboard shortcuts talk to the ticket through window events.
+  useEffect(() => {
+    const onPrice = (e: Event) => {
+      const price = (e as CustomEvent<string>).detail;
+      if (type === "stop") setStop(price);
+      else {
+        if (type === "market") setType("limit");
+        setLimit(price);
+      }
+    };
+    const onSide = (e: Event) => setSide((e as CustomEvent<Side>).detail);
+    window.addEventListener(TICKET_PRICE_EVENT, onPrice);
+    window.addEventListener(TICKET_SIDE_EVENT, onSide);
+    return () => {
+      window.removeEventListener(TICKET_PRICE_EVENT, onPrice);
+      window.removeEventListener(TICKET_SIDE_EVENT, onSide);
+    };
+  }, [type]);
+
+  const held = positions?.find((p) => p.instrument.id === instrument.id)?.qty ?? "0";
+  const committed = (openOrders ?? [])
+    .filter((o) => o.instrument_id === instrument.id && o.side === "sell")
+    .reduce((sum, o) => sum + Number(o.qty) - Number(o.filled_qty), 0);
+  const available = String(Math.max(0, Number(held) - committed));
+  const buyingPower = account ? Number(account.buying_power) : null;
+
+  // "$" mode converts a cash amount into a lot-rounded quantity at the expected price.
+  const refPrice =
+    type === "limit" || type === "stop_limit"
+      ? limit
+      : type === "stop"
+        ? stop
+        : ((side === "buy" ? quote?.ask : quote?.bid) ?? "");
+  const qty =
+    mode === "usd"
+      ? isDecimal(refPrice)
+        ? qtyFromNotional(amount, refPrice, instrument.lot_size)
+        : ""
+      : amount;
+
+  const input = { side, type, qty, limit, stop, quote, cfg, assetClass: instrument.asset_class };
+  const est = estimate(input);
+  const problem = account
+    ? validateTicket(input, {
+        lot: instrument.lot_size,
+        minQty: instrument.min_qty,
+        tick: instrument.tick_size,
+        available: side === "sell" ? available : null,
+        buyingPower,
+      })
+    : "No paper account selected.";
+  const tifOptions: TimeInForce[] =
+    type === "stop" || type === "stop_limit" ? ["day", "gtc"] : ["day", "gtc", "ioc", "fok"];
+
+  const place = useMutation({
+    mutationFn: () =>
+      broker.placeOrder({
+        account_id: account!.id,
+        instrument_id: instrument.id,
+        side,
+        type,
+        qty,
+        tif: tifOptions.includes(tif) ? tif : "day",
+        limit_price: type === "limit" || type === "stop_limit" ? limit : undefined,
+        stop_price: type === "stop" || type === "stop_limit" ? stop : undefined,
+        client_order_id: crypto.randomUUID(), // makes double-submits harmless
+        source: "ui",
+      }),
+    onSuccess: (order) => {
+      setAmount("");
+      if (order.type !== "market") notify("info", "Order working", describeOrder(order));
+    },
+    onError: (err) =>
+      notify("error", "Order rejected", err instanceof ApiError ? err.message : String(err)),
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!problem && !place.isPending) place.mutate();
+  };
+
+  const fill = (setter: (v: string) => void, value: string | null | undefined) => () =>
+    value && setter(value);
+  const pct = (bps: string | undefined) => (bps ? `${Number(bps) / 100}%` : "");
+  const feeLabel =
+    instrument.asset_class === "crypto"
+      ? `${pct(est.liquidity === "maker" ? cfg?.crypto_maker_bps : cfg?.crypto_taker_bps)} ${est.liquidity ?? ""}`
+      : "commission-free";
+
+  return (
+    <form className={`panel ticket ticket-${side}`} onSubmit={submit} aria-label="Order ticket">
+      <div className="seg seg-side" role="group" aria-label="Side">
+        {(["buy", "sell"] as const).map((s) => (
+          <button
+            key={s}
+            type="button"
+            className={side === s ? `on ${s}` : ""}
+            aria-pressed={side === s}
+            onClick={() => setSide(s)}
+          >
+            {s === "buy" ? "Buy" : "Sell"}
+          </button>
+        ))}
+      </div>
+
+      <div className="seg seg-type" role="group" aria-label="Order type">
+        {TYPES.map((t) => (
+          <button
+            key={t.value}
+            type="button"
+            className={type === t.value ? "on" : ""}
+            aria-pressed={type === t.value}
+            onClick={() => setType(t.value)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <label className="field">
+        <span>
+          {mode === "qty" ? "Quantity" : `Amount (${instrument.currency})`}
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              setMode(mode === "qty" ? "usd" : "qty");
+              setAmount("");
+            }}
+          >
+            {mode === "qty" ? `use ${instrument.currency}` : "use quantity"}
+          </button>
+        </span>
+        <div className="input-row">
+          <input
+            inputMode="decimal"
+            autoComplete="off"
+            value={amount}
+            placeholder="0"
+            aria-label={mode === "qty" ? "Quantity" : "Amount"}
+            onChange={(e) => setAmount(e.target.value.replace(",", "."))}
+          />
+          {side === "sell" && mode === "qty" && Number(available) > 0 && (
+            <button type="button" className="chip-btn" onClick={() => setAmount(available)}>
+              Max
+            </button>
+          )}
+        </div>
+        <small className="muted">
+          {mode === "usd"
+            ? `≈ ${qty ? formatDecimal(qty) : "0"} ${instrument.base_currency ?? "shares"}`
+            : side === "sell"
+              ? `Available: ${formatDecimal(available)}`
+              : `Lot size ${instrument.lot_size}`}
+        </small>
+      </label>
+
+      {(type === "stop" || type === "stop_limit") && (
+        <label className="field">
+          <span>Stop price</span>
+          <div className="input-row">
+            <input
+              inputMode="decimal"
+              autoComplete="off"
+              value={stop}
+              placeholder={quote?.last ?? ""}
+              aria-label="Stop price"
+              onChange={(e) => setStop(e.target.value.replace(",", "."))}
+            />
+            <button type="button" className="chip-btn" onClick={fill(setStop, quote?.last)}>
+              Last
+            </button>
+          </div>
+        </label>
+      )}
+      {(type === "limit" || type === "stop_limit") && (
+        <label className="field">
+          <span>Limit price</span>
+          <div className="input-row">
+            <input
+              inputMode="decimal"
+              autoComplete="off"
+              value={limit}
+              placeholder={(side === "buy" ? quote?.bid : quote?.ask) ?? ""}
+              aria-label="Limit price"
+              onChange={(e) => setLimit(e.target.value.replace(",", "."))}
+            />
+            <button type="button" className="chip-btn" onClick={fill(setLimit, quote?.bid)}>
+              Bid
+            </button>
+            <button type="button" className="chip-btn" onClick={fill(setLimit, quote?.ask)}>
+              Ask
+            </button>
+          </div>
+        </label>
+      )}
+
+      <label className="field">
+        <span>Time in force</span>
+        <select
+          value={tifOptions.includes(tif) ? tif : "day"}
+          onChange={(e) => setTif(e.target.value as TimeInForce)}
+        >
+          {tifOptions.map((t) => (
+            <option key={t} value={t}>
+              {TIF_LABEL[t]}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <dl className="estimate">
+        <dt>Bid / Ask</dt>
+        <dd>
+          {formatDecimal(quote?.bid)} / {formatDecimal(quote?.ask)}
+        </dd>
+        <dt>Est. price</dt>
+        <dd>{est.price === null ? "—" : formatDecimal(String(est.price))}</dd>
+        <dt>Est. fee</dt>
+        <dd>
+          {money(est.fee)} <span className="muted small">{feeLabel}</span>
+        </dd>
+        <dt>{side === "buy" ? "Est. cost" : "Est. proceeds"}</dt>
+        <dd className="strong">{money(est.total)}</dd>
+        <dt>Buying power</dt>
+        <dd>{money(buyingPower)}</dd>
+      </dl>
+
+      {problem && amount && (
+        <p className="ticket-problem" role="alert">
+          {problem}
+        </p>
+      )}
+
+      <button
+        type="submit"
+        className={`btn-submit ${side}`}
+        disabled={!!problem || place.isPending}
+      >
+        {place.isPending
+          ? "Sending…"
+          : `${side === "buy" ? "Buy" : "Sell"} ${qty ? formatDecimal(qty) : ""} ${instrument.symbol}`}
+      </button>
+      <p className="muted small ticket-hint">
+        Alt+click the chart to set a price · <kbd>B</kbd>/<kbd>S</kbd> switch side
+      </p>
+    </form>
+  );
+}

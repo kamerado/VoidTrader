@@ -2,6 +2,7 @@
 
 from voidtrader.broker.models import (
     Account,
+    EquitySnapshot,
     Fill,
     LedgerEntry,
     Order,
@@ -19,6 +20,7 @@ __all__ = [
     "BarCoverage",
     "BarRow",
     "Base",
+    "EquitySnapshot",
     "Exchange",
     "Fill",
     "Instrument",

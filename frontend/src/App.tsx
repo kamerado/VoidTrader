@@ -5,6 +5,7 @@ import { Layout } from "./components/Layout";
 import { ComingSoon } from "./pages/ComingSoon";
 import { LoginPage } from "./pages/LoginPage";
 import { MarketsPage } from "./pages/MarketsPage";
+import { PortfolioPage } from "./pages/PortfolioPage";
 import { TradePage } from "./pages/TradePage";
 
 function RequireAuth({ children }: { children: ReactNode }) {
@@ -27,14 +28,7 @@ export function App() {
         <Route path="/markets" element={<MarketsPage />} />
         <Route path="/trade" element={<TradePage />} />
         <Route path="/trade/:instrumentId" element={<TradePage />} />
-        <Route
-          path="/portfolio"
-          element={
-            <ComingSoon title="Portfolio" phase="Phase 3">
-              Paper balance, equity curve, allocation and daily P&L.
-            </ComingSoon>
-          }
-        />
+        <Route path="/portfolio" element={<PortfolioPage />} />
         <Route
           path="/bots"
           element={

@@ -244,3 +244,140 @@ tr:hover .row-action .icon-btn, .row-action.always .icon-btn { visibility: visib
 }
 .jump-latest:hover { background: var(--accent); }
 .jump-latest:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* ------------------------------------------------------------------ Phase 3: trading screen */
+.trade-layout { grid-template-columns: minmax(0, 1fr) 340px; }
+.trade-main {
+  display: grid; grid-template-rows: minmax(240px, 1fr) 8px minmax(120px, var(--panel-h, 260px));
+  min-width: 0; min-height: 0;
+}
+.trade-side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
+.trade-side .watchlist { flex: 1 1 260px; min-height: 220px; }
+.splitter { cursor: row-resize; position: relative; }
+.splitter::after {
+  content: ""; position: absolute; left: 50%; top: 3px; width: 40px; height: 2px; margin-left: -20px;
+  background: var(--border); border-radius: 2px;
+}
+.splitter:hover::after { background: var(--accent); }
+
+/* Small controls */
+.link-btn { background: none; border: 0; color: var(--accent); padding: 0 4px; font-size: 12px; }
+.link-btn:hover { text-decoration: underline; }
+.chip-btn {
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); border-radius: 6px;
+  padding: 0 8px; font-size: 12px;
+}
+.chip-btn:hover { color: var(--text); }
+.small-btn { padding: 2px 8px; font-size: 12px; }
+.btn-danger { background: var(--down); color: #fff; border: 0; border-radius: 6px; font-weight: 600; }
+.confirm { display: inline-flex; gap: 4px; }
+kbd {
+  font-family: var(--mono); font-size: 11px; border: 1px solid var(--border); border-bottom-width: 2px;
+  border-radius: 4px; padding: 0 4px; background: var(--panel-2);
+}
+
+/* Order ticket */
+.ticket { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.seg-side, .seg-type { width: 100%; }
+.seg-side button, .seg-type button { flex: 1; padding: 6px 4px; font-size: 13px; }
+.seg-side button.on.buy { background: var(--up); color: #fff; }
+.seg-side button.on.sell { background: var(--down); color: #fff; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.field > span { display: flex; justify-content: space-between; align-items: center; }
+.field select { width: 100%; }
+.input-row { display: flex; gap: 6px; }
+.input-row input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 14px; }
+.estimate {
+  display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; padding: 8px 10px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-size: 12px;
+}
+.estimate dt { color: var(--muted); }
+.estimate dd { margin: 0; text-align: right; font-family: var(--mono); }
+.estimate dd.strong { font-weight: 700; color: var(--text); }
+.ticket-problem { margin: 0; color: var(--warn); font-size: 12px; }
+.btn-submit { border: 0; border-radius: 6px; padding: 10px; font-weight: 700; color: #fff; font-size: 14px; }
+.btn-submit.buy { background: var(--up); }
+.btn-submit.sell { background: var(--down); }
+.btn-submit:hover:not(:disabled) { filter: brightness(1.1); }
+.ticket-hint { margin: 0; text-align: center; }
+
+/* Account panel */
+.account-panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.account-panel-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 4px 8px; border-bottom: 1px solid var(--border);
+}
+.tabs { display: flex; gap: 2px; }
+.tabs button {
+  background: none; border: 0; color: var(--muted); padding: 7px 10px; border-bottom: 2px solid transparent;
+  font-size: 13px;
+}
+.tabs button:hover { color: var(--text); }
+.tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.summary { display: flex; gap: 16px; flex-wrap: wrap; }
+.stat { display: flex; flex-direction: column; font-size: 11px; line-height: 1.25; }
+.stat b { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+.account-panel-body { flex: 1; overflow: auto; }
+.empty-tab { padding: 24px; text-align: center; margin: 0; }
+.account-panel .grid tbody tr { cursor: default; }
+.account-panel td.reason { max-width: 380px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.price-edit { font-family: var(--mono); color: var(--text); }
+.price-input { width: 110px; padding: 2px 6px; font-family: var(--mono); }
+.tag.status-filled { color: var(--up); }
+.tag.status-rejected, .tag.status-canceled, .tag.status-expired { color: var(--down); }
+.tag.status-new, .tag.status-partially_filled { color: var(--accent); }
+
+/* Top bar account switcher */
+.account-switcher { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.account-switcher select { max-width: 160px; }
+.acct-equity { font-family: var(--mono); font-weight: 600; }
+
+/* Toasts */
+.toasts {
+  position: fixed; z-index: 100; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px;
+  width: min(380px, calc(100vw - 32px));
+}
+.toast {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid var(--border); border-left: 4px solid var(--accent);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45); animation: toast-in 0.18s ease-out;
+}
+.toast-success { border-left-color: var(--up); }
+.toast-error { border-left-color: var(--down); }
+.toast-text { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.toast-text span { color: var(--muted); font-size: 12px; }
+@keyframes toast-in { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+@media (max-width: 1100px) {
+  .trade-layout { grid-template-columns: minmax(0, 1fr) 300px; }
+  .account-switcher .small { display: none; }
+}
+@media (max-width: 800px) {
+  .trade-layout { grid-template-columns: 1fr; height: auto; }
+  .trade-main { grid-template-rows: 60vh 8px auto; }
+  .trade-side { overflow: visible; }
+  .account-switcher { display: none; }
+}
+
+/* Portfolio */
+.portfolio .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.card { padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.card b { font-family: var(--mono); font-size: 18px; }
+.portfolio-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 12px; }
+.equity-panel { display: flex; flex-direction: column; min-height: 340px; }
+.equity-body { position: relative; flex: 1; min-height: 280px; }
+.allocation ul { list-style: none; margin: 0; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+.alloc-label { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.alloc-bar { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+.alloc-bar span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.acct-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.inline-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.inline-form input { padding: 4px 8px; }
+.new-account { padding: 12px 14px; border-top: 1px solid var(--border); }
+@media (max-width: 900px) { .portfolio-grid { grid-template-columns: 1fr; } }
+@media (max-width: 800px) {
+  /* The chart row sets the height on phones; the Phase 1 fixed chart height would overflow it. */
+  .trade-main { grid-template-rows: 70vh 8px auto; }
+  .trade-main .chart-area { height: auto; min-height: 0; }
+  .topbar .btn-ghost { white-space: nowrap; }
+}
