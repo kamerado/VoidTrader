@@ -86,7 +86,21 @@ const volPt = (p: Pt) => ({
 const line = (pts: Pt[], values: Series): (LineData | WhitespaceData)[] =>
   pts.map((p, i) => (values[i] == null ? { time: p.time } : { time: p.time, value: values[i]! }));
 
-const utcDay = (t: number) => String(Math.floor(t / 86400));
+/** VWAP restarts each trading day in the exchange's timezone: midnight UTC for crypto,
+ *  midnight New York for US stocks (not 7–8 pm ET, mid after-hours). */
+const sessionDays = new Map<string, (t: number) => string>();
+function sessionDay(tz: string): (t: number) => string {
+  let fn = sessionDays.get(tz);
+  if (!fn) {
+    const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz, dateStyle: "short" });
+    fn = (t: number) => fmt.format(new Date(t * 1000));
+    sessionDays.set(tz, fn);
+  }
+  return fn;
+}
+// All exchanges currently in the instrument master are crypto (UTC) or US (New York).
+const exchangeTz = (inst: Instrument) =>
+  inst.asset_class === "crypto" ? "UTC" : "America/New_York";
 const decimals = (tick: string) => (tick.includes(".") ? tick.split(".")[1]!.length : 0);
 
 function timeLabel(time: Time, tf: Timeframe): string {
@@ -222,7 +236,7 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
     };
     if (show.sma20) set(b.sma, sma(closes, 20));
     if (show.ema50) set(b.ema, ema(closes, 50));
-    if (show.vwap && tf !== "1d") set(b.vwap, vwap(data, utcDay));
+    if (show.vwap && tf !== "1d") set(b.vwap, vwap(data, sessionDay(exchangeTz(instrument))));
     if (show.rsi14 && b.rsi) set(b.rsi, rsi(closes, 14));
   };
 

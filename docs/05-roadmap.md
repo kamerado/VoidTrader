@@ -28,7 +28,9 @@ session auth arrives with multi-user (Phase 9). `shortable`/`marginable` flags a
 - UI: **watchlists** (add/remove, live last/change/bid/ask with tick flashes), **candlestick chart** (Lightweight Charts) with 5 timeframes, live forming bar, SMA 20 / EMA 50 / VWAP / RSI 14 / volume, OHLC readout, feed-status badges, history reload after reconnect
 
 **Done when:** I can watch BTC-USD and AAPL tick live on a chart and in a watchlist, and history loads instantly.
-✔ Verified live for crypto (Coinbase). Stocks are covered by recorded-message tests only until Alpaca keys are configured.
+✔ Verified live for crypto (Coinbase). Stocks verified with real Alpaca keys on 2026-11-30 (after the close): IEX
+quotes, previous close, 1m/1h/1d history, and live trade/quote streaming via Alpaca's 24/7 test stream. Regular-hours
+IEX ticks not yet observed (IEX trades 08:00–17:00 ET).
 
 **Known follow-ups:** stock trade-condition filtering (odd lots, out-of-sequence prints shouldn't move OHLC); a Coinbase
 `level2` book for depth/DOM (Phase 9); 1d bars for stocks include extended hours on the IEX feed; bar retention/compression policies.

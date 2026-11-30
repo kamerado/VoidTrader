@@ -44,4 +44,17 @@ describe("indicators", () => {
     );
     expect(out).toEqual([10, 17.5, 50]);
   });
+
+  it("vwap for US stocks re-anchors at New York midnight, not UTC midnight", () => {
+    const ny = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", dateStyle: "short" });
+    const key = (t: number) => ny.format(new Date(t * 1000));
+    const t = (iso: string) => Date.parse(iso) / 1000;
+    const bar = (time: number, price: number) => ({ time, high: price, low: price, close: price, volume: 1 });
+    // 23:30Z and 00:30Z are the same New York evening (after-hours) → same session.
+    const out = vwap(
+      [bar(t("2026-11-30T23:30:00Z"), 10), bar(t("2026-12-01T00:30:00Z"), 20), bar(t("2026-12-01T14:30:00Z"), 40)],
+      key,
+    );
+    expect(out).toEqual([10, 15, 40]);
+  });
 });
