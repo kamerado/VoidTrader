@@ -1,9 +1,21 @@
 #!/bin/sh
-# Container start: migrate the schema, seed instruments on first run, start the API.
+# Container start. First argument picks the role:
+#   api         (default) migrate the schema, seed on first run, serve the API
+#   marketdata  run the market-data ingest worker
 set -e
 
-alembic upgrade head
-voidtrader seed --if-empty
-
-exec uvicorn voidtrader.api.app:create_app --factory \
-    --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+role="${1:-api}"
+case "$role" in
+  api)
+    alembic upgrade head
+    voidtrader seed --if-empty
+    exec uvicorn voidtrader.api.app:create_app --factory \
+        --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+    ;;
+  marketdata)
+    exec voidtrader marketdata
+    ;;
+  *)
+    exec "$@"
+    ;;
+esac

@@ -23,6 +23,16 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:8080"]
 
+    # Market data — crypto (Coinbase, public, no key)
+    coinbase_ws_url: str = "wss://ws-feed.exchange.coinbase.com"
+    coinbase_rest_url: str = "https://api.exchange.coinbase.com"
+    # Market data — US stocks (Alpaca; free account at alpaca.markets). Unset = stocks off.
+    alpaca_key_id: SecretStr | None = None
+    alpaca_secret_key: SecretStr | None = None
+    alpaca_feed: Literal["iex", "sip"] = "iex"
+    alpaca_stream_url: str = "wss://stream.data.alpaca.markets/v2"
+    alpaca_data_url: str = "https://data.alpaca.markets"
+
     @model_validator(mode="after")
     def _check_api_key(self) -> Settings:
         key = self.api_key.get_secret_value()

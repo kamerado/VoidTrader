@@ -21,3 +21,4 @@ USER app
 
 EXPOSE 8000
 ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
+CMD ["api"]

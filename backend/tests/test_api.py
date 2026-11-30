@@ -6,7 +6,7 @@ async def test_health_is_public(client):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert body["checks"] == {"database": "ok", "redis": "disabled"}
+    assert body["checks"] == {"database": "ok", "redis": "ok"}
 
 
 async def test_auth_required(client):
@@ -60,7 +60,7 @@ async def test_search_ranking_with_decoys(client, settings):
         spec("BIXI", "Bitcoin Infrastructure Acquisition", AssetClass.EQUITY, "XNAS"),
         spec("BTC-EUR", "Bitcoin / Euro", AssetClass.CRYPTO, "COINBASE", "EUR"),
     ]
-    app = client._transport.app
+    app = client.app
     async with app.state.sessionmaker() as session:
         await upsert_instruments(session, decoys)
         await session.commit()

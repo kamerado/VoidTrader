@@ -1,6 +1,8 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useNavigate } from "react-router";
 import { api, type AssetClass } from "../api";
+import { useWatchlists } from "../components/WatchlistPanel";
 import { ASSET_CLASS_LABEL } from "../format";
 import { useDebounced } from "../useDebounced";
 
@@ -23,12 +25,23 @@ export function MarketsPage() {
     placeholderData: keepPreviousData,
   });
 
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { data: lists } = useWatchlists();
+  const wl = lists?.[0];
+  const watched = new Set(wl?.items.map((x) => x.instrument.id));
+  const add = useMutation({
+    mutationFn: (id: string) => api.addToWatchlist(wl!.id, id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["watchlists"] }),
+  });
+
   return (
     <section className="page">
       <div className="page-head">
         <h1>Markets</h1>
         <p className="muted">
-          Search the instrument master. Live prices and charts arrive in Phase 1.
+          Search every listed instrument. Click a row to open its chart; ☆ adds it to your
+          watchlist.
         </p>
       </div>
 
@@ -71,11 +84,12 @@ export function MarketsPage() {
                 <th>Ccy</th>
                 <th className="num">Tick</th>
                 <th className="num">Lot</th>
+                <th />
               </tr>
             </thead>
             <tbody>
               {data?.map((i) => (
-                <tr key={i.id}>
+                <tr key={i.id} className="clickable" onClick={() => navigate(`/trade/${i.id}`)}>
                   <td className="sym">{i.symbol}</td>
                   <td className="name">{i.name}</td>
                   <td>
@@ -87,11 +101,28 @@ export function MarketsPage() {
                   <td>{i.currency}</td>
                   <td className="num">{i.tick_size}</td>
                   <td className="num">{i.lot_size}</td>
+                  <td className="row-action always">
+                    <button
+                      type="button"
+                      className={`icon-btn star ${watched.has(i.id) ? "on" : ""}`}
+                      aria-label={
+                        watched.has(i.id) ? `${i.symbol} is on your watchlist` : `Watch ${i.symbol}`
+                      }
+                      title={watched.has(i.id) ? "On your watchlist" : "Add to watchlist"}
+                      disabled={!wl || watched.has(i.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        add.mutate(i.id);
+                      }}
+                    >
+                      {watched.has(i.id) ? "★" : "☆"}
+                    </button>
+                  </td>
                 </tr>
               ))}
               {data?.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="empty">
+                  <td colSpan={8} className="empty">
                     No instruments match “{q}”.
                   </td>
                 </tr>

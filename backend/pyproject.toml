@@ -13,6 +13,8 @@ dependencies = [
     "alembic>=1.14",
     "redis>=5.2",
     "httpx>=0.28",
+    "websockets>=14",
+    "tzdata>=2024.1",
 ]
 
 [project.scripts]
@@ -26,6 +28,7 @@ dev = [
     "aiosqlite>=0.20",
     "ruff>=0.8",
     "mypy>=1.13",
+    "fakeredis>=2.26",
 ]
 
 [build-system]
@@ -39,6 +42,7 @@ packages = ["voidtrader"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
 
 [tool.ruff]
 line-length = 100

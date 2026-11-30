@@ -1,4 +1,4 @@
-"""Command line: ``voidtrader seed`` etc."""
+"""Command line: ``voidtrader seed`` and ``voidtrader marketdata``."""
 
 from __future__ import annotations
 
@@ -14,13 +14,17 @@ from voidtrader.refdata.service import count_instruments
 
 
 async def _seed(source: Source, if_empty: bool) -> int:
+    from voidtrader.watchlists.service import ensure_default_watchlist
+
     engine = make_engine(get_settings().database_url)
     try:
         async with make_sessionmaker(engine)() as session:
             if if_empty and await count_instruments(session) > 0:
                 print("instruments already present; skipping seed")
+                await ensure_default_watchlist(session)
                 return 0
             report = await seed(session, source)
+            await ensure_default_watchlist(session)
     finally:
         await engine.dispose()
     print(
@@ -29,6 +33,28 @@ async def _seed(source: Source, if_empty: bool) -> int:
     )
     for err in report.errors:
         print(f"  warning: {err}", file=sys.stderr)
+    return 0
+
+
+async def _marketdata() -> int:
+    from redis.asyncio import Redis
+
+    from voidtrader.marketdata.sources import build_registry
+    from voidtrader.marketdata.worker import MarketDataWorker
+
+    settings = get_settings()
+    if not settings.redis_url:
+        print("VT_REDIS_URL is required for the market-data worker", file=sys.stderr)
+        return 2
+    engine = make_engine(settings.database_url)
+    redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    registry = build_registry(settings)
+    try:
+        await MarketDataWorker(make_sessionmaker(engine), redis, registry).run()
+    finally:
+        await registry.aclose()
+        await redis.aclose()
+        await engine.dispose()
     return 0
 
 
@@ -41,9 +67,16 @@ def main(argv: list[str] | None = None) -> int:
     p_seed.add_argument("--source", choices=["live", "fixture", "auto"], default="auto")
     p_seed.add_argument("--if-empty", action="store_true", help="only seed an empty database")
 
+    sub.add_parser("marketdata", help="run the market-data ingest worker")
+
     args = parser.parse_args(argv)
     if args.command == "seed":
         return asyncio.run(_seed(args.source, args.if_empty))
+    if args.command == "marketdata":
+        try:
+            return asyncio.run(_marketdata())
+        except KeyboardInterrupt:
+            return 0
     return 1
 
 

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+import fakeredis
 import httpx
 import pytest
 from pydantic import SecretStr
 
+from tests.fakes import FakeSource, fake_registry
 from voidtrader.api.app import create_app
 from voidtrader.core.config import Settings
 from voidtrader.models import Base
@@ -25,8 +27,17 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-async def client(settings: Settings) -> AsyncIterator[httpx.AsyncClient]:
-    app = create_app(settings)
+def fake_source() -> FakeSource:
+    return FakeSource()
+
+
+@pytest.fixture
+async def client(settings: Settings, fake_source: FakeSource) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(
+        settings,
+        redis_factory=lambda: fakeredis.FakeAsyncRedis(decode_responses=True),
+        registry_factory=lambda _: fake_registry(fake_source),
+    )
     async with app.router.lifespan_context(app):
         async with app.state.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -36,4 +47,5 @@ async def client(settings: Settings) -> AsyncIterator[httpx.AsyncClient]:
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test", headers={"X-API-Key": TEST_KEY}
         ) as c:
+            c.app = app  # type: ignore[attr-defined]
             yield c

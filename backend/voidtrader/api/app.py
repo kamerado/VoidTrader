@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -12,13 +12,23 @@ from redis.asyncio import Redis
 
 from voidtrader import __version__
 from voidtrader.api.routes import protected, public
+from voidtrader.api.routes_marketdata import router as marketdata_router
+from voidtrader.api.routes_watchlists import router as watchlists_router
+from voidtrader.api.stream import router as stream_router
 from voidtrader.core.config import Settings, get_settings
 from voidtrader.db import make_engine, make_sessionmaker
+from voidtrader.marketdata.history import HistoryService
+from voidtrader.marketdata.sources import SourceRegistry, build_registry
 
 API_PREFIX = "/api/v1"
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    redis_factory: Callable[[], Redis] | None = None,
+    registry_factory: Callable[[Settings], SourceRegistry] = build_registry,
+) -> FastAPI:
+    """``redis_factory`` / ``registry_factory`` let tests inject fakes."""
     settings = settings or get_settings()
 
     @asynccontextmanager
@@ -26,10 +36,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = make_engine(settings.database_url)
         app.state.engine = engine
         app.state.sessionmaker = make_sessionmaker(engine)
-        app.state.redis = Redis.from_url(settings.redis_url) if settings.redis_url else None
+        if redis_factory is not None:
+            app.state.redis = redis_factory()
+        elif settings.redis_url:
+            app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        else:
+            app.state.redis = None
+        registry = registry_factory(settings)
+        app.state.registry = registry
+        app.state.history = HistoryService(registry)
         try:
             yield
         finally:
+            await registry.aclose()
             if app.state.redis is not None:
                 await app.state.redis.aclose()
             await engine.dispose()
@@ -49,7 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    app.include_router(public, prefix=API_PREFIX)
-    app.include_router(protected, prefix=API_PREFIX)
+    for router in (public, protected, marketdata_router, watchlists_router, stream_router):
+        app.include_router(router, prefix=API_PREFIX)
     logging.getLogger(__name__).info("VoidTrader %s starting (env=%s)", __version__, settings.env)
     return app

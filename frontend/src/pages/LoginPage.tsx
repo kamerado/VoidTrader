@@ -9,7 +9,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (apiKey) return <Navigate to="/markets" replace />;
+  if (apiKey) return <Navigate to="/trade" replace />;
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();

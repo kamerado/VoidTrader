@@ -9,9 +9,10 @@ prices, and tracks a **fake balance** that rises and falls with your trades. It 
 No real money is ever involved.
 
 ## Status
-✅ **Phase 0 (foundations) complete.** The stack runs, the instrument master holds ~13.7k real US
-stocks/ETFs and Coinbase crypto pairs, and the UI can search it. Next: Phase 1 (live market data).
-See the [roadmap](docs/05-roadmap.md).
+✅ **Phase 1 (live market data) complete.** Real-time crypto prices stream from Coinbase; US stocks
+stream from Alpaca once you add (free) API keys. Watchlists, live candlestick charts (1m–1D) with
+SMA/EMA/VWAP/RSI/volume, and on-demand historical bars cached in TimescaleDB.
+Next: Phase 2 (the simulated broker: orders, fills, positions, P&L). See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
 
@@ -43,6 +44,33 @@ API docs: <http://localhost:8000/api/v1/docs>.
 
 Stop with `docker compose down` (add `-v` to also delete the database).
 
+### Turning on US stock data (optional, free)
+
+Crypto works out of the box. For stocks and ETFs:
+
+1. Create a free account at <https://alpaca.markets> (no deposit needed).
+2. In the dashboard, switch to **Paper Trading** and generate an **API key** (key ID + secret).
+3. Put them in `.env`:
+   ```
+   VT_ALPACA_KEY_ID=your-key-id
+   VT_ALPACA_SECRET_KEY=your-secret
+   ```
+4. `docker compose up -d` (restarts the backend and the `marketdata` worker with the keys).
+
+The free plan streams the **IEX** exchange only (real prices, but ~2–3% of US volume, so spreads look
+wider and volume smaller than on a real broker). `VT_ALPACA_FEED=sip` switches to the paid
+consolidated feed. Details: [docs/02-market-data.md](docs/02-market-data.md).
+
+### How live data flows
+
+```
+Coinbase / Alpaca ──WS──► marketdata worker ──► Redis (latest quotes + pub/sub) ──► API /stream ──WS──► browser
+                               └─► closed bars ──► TimescaleDB ◄── history cache ◄── provider REST ◄── API /bars
+```
+The worker streams every watchlist symbol plus whatever a chart is open on, merges updates
+(at most ~5 per second per symbol are forwarded), reconnects with backoff after drops, and the UI
+reloads history after a reconnect so gaps fill in.
+
 ### Developing without rebuilding containers
 
 Run only Postgres + Redis in Docker, and the app natively with hot reload. Needs
@@ -58,7 +86,11 @@ uv run alembic upgrade head
 uv run voidtrader seed --if-empty
 uv run uvicorn voidtrader.api.app:create_app --factory --reload
 
-# terminal 2 — frontend on :5173 (proxies /api to :8000)
+# terminal 2 — live market-data worker
+cd backend
+uv run voidtrader marketdata
+
+# terminal 3 — frontend on :5173 (proxies /api and the WebSocket to :8000)
 cd frontend
 npm install
 npm run dev
@@ -77,6 +109,7 @@ Docker stack on Linux as a smoke test.
 |---|---|
 | `uv run voidtrader seed --source live` | Refresh instruments from Nasdaq Trader + Coinbase (marks delisted ones inactive) |
 | `uv run voidtrader seed --source fixture` | Load the small offline instrument list |
+| `uv run voidtrader marketdata` | Run the live market-data worker outside Docker |
 | `uv run alembic revision --autogenerate -m "..."` | Create a DB migration after changing models |
 
 ## Documentation
@@ -94,7 +127,7 @@ Python 3.13+ + FastAPI + SQLAlchemy · PostgreSQL/TimescaleDB · Redis · TypeSc
 Docker Compose. Planned: Parquet/DuckDB (backtests), TradingView Lightweight Charts (Phase 1).
 
 ```
-backend/    Python API (voidtrader/core, refdata, api), Alembic migrations, tests
+backend/    Python: voidtrader/{core,refdata,marketdata,watchlists,api}, Alembic migrations, tests
 frontend/   React + TypeScript UI
 docs/       planning & reference docs
 ```

@@ -19,15 +19,19 @@ then **forex**, then **options/futures**.
 UI signs in with the API key stored in the browser, which is fine for single-user self-hosting; real
 session auth arrives with multi-user (Phase 9). `shortable`/`marginable` flags are defaults until a broker feed (Alpaca assets) supplies real ones.
 
-## Phase 1: Real market data
-- Market-data adapter interface + normalised `Quote / Trade / Bar` events
-- Adapters: **Coinbase** (crypto WS), **Alpaca** (stocks: IEX free tier, REST history + WS)
-- Subscription manager, Redis fan-out, staleness detection, reconnect + backfill
-- Bars: store 1m bars, aggregate higher timeframes. History endpoint
-- UI: **watchlists** with live bid/ask/last/change, **candlestick chart** (Lightweight Charts) with
-  timeframes and live updating last bar, basic indicators overlay (SMA/EMA/VWAP/RSI/volume)
+## Phase 1: Real market data ✅ (done 2026-11-30)
+- Market-data adapter interface + normalised `Quote / Trade / Reference / Bar` events
+- Adapters: **Coinbase** (crypto: `ticker` for quotes, `matches` for every trade, REST candles), **Alpaca** (stocks: IEX free tier or SIP, REST bars + snapshots + WS)
+- Separate `marketdata` worker: subscription manager (watchlists + `md:want` keys from open charts), Redis fan-out with conflation, feed status/staleness, reconnect with backoff + jitter
+- Bars: built live for 1m/5m/15m/1h/1d from trades. The history endpoint is a read-through cache over provider REST with coverage tracking (only gaps are fetched; this also backfills after outages). Stored in a TimescaleDB hypertable
+  - *Changed from plan:* every timeframe is fetched from the provider rather than aggregated from 1m, because providers serve all of them and it avoids heavy aggregation queries
+- UI: **watchlists** (add/remove, live last/change/bid/ask with tick flashes), **candlestick chart** (Lightweight Charts) with 5 timeframes, live forming bar, SMA 20 / EMA 50 / VWAP / RSI 14 / volume, OHLC readout, feed-status badges, history reload after reconnect
 
 **Done when:** I can watch BTC-USD and AAPL tick live on a chart and in a watchlist, and history loads instantly.
+✔ Verified live for crypto (Coinbase). Stocks are covered by recorded-message tests only until Alpaca keys are configured.
+
+**Known follow-ups:** stock trade-condition filtering (odd lots, out-of-sequence prints shouldn't move OHLC); a Coinbase
+`level2` book for depth/DOM (Phase 9); 1d bars for stocks include extended hours on the IEX feed; bar retention/compression policies.
 
 ## Phase 2: Simulated broker core ⭐ (heart of the system)
 - `accounts`: paper account with starting balance, **double-entry ledger**, positions, FIFO lots, realised/unrealised P&L, equity

@@ -10,7 +10,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
-    proxy: { "/api": { target: backend, changeOrigin: true } },
+    proxy: { "/api": { target: backend, changeOrigin: true, ws: true } },
   },
   test: {
     environment: "jsdom",

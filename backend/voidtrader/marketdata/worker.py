@@ -1,0 +1,292 @@
+"""Market-data ingest worker (runs as its own process: ``voidtrader marketdata``).
+
+Responsibilities:
+  1. Decide what to stream: every watchlist symbol + anything a UI client is viewing
+     (``md:want:*`` keys with a TTL, refreshed by the API while someone watches).
+  2. Run one Feed per provider and keep its subscriptions in sync.
+  3. Merge events into an L1 snapshot per instrument and build live bars.
+  4. Publish to Redis, *conflated*: at most one snapshot / one bar update per instrument
+     per publish tick, however many messages arrived. Real platforms do this too —
+     a UI can't use 50 updates/second, and it keeps Redis and browsers calm.
+  5. Store closed bars (never overwriting authoritative REST history).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from voidtrader.core.clock import Clock, LiveClock
+from voidtrader.marketdata import keys
+from voidtrader.marketdata.bars import BarBuilder, BarUpdate
+from voidtrader.marketdata.feed import Feed
+from voidtrader.marketdata.sources import SourceRegistry, SourceUnavailable
+from voidtrader.marketdata.store import upsert_bars
+from voidtrader.marketdata.types import (
+    Bar,
+    FeedState,
+    FeedStatus,
+    L1Snapshot,
+    MarketEvent,
+    Timeframe,
+    Trade,
+)
+from voidtrader.refdata.models import Instrument, InstrumentStatus
+from voidtrader.watchlists.service import watched_instrument_ids
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class Tracked:
+    instrument_id: str
+    symbol: str
+    source: str
+    snapshot: L1Snapshot
+    builder: BarBuilder
+
+
+def quote_message(snap: L1Snapshot) -> str:
+    return json.dumps({"type": "quote", **snap.to_dict()})
+
+
+def bar_message(instrument_id: str, tf: Timeframe, bar: Bar, closed: bool) -> str:
+    return json.dumps(
+        {
+            "type": "bar",
+            "instrument_id": instrument_id,
+            "timeframe": tf.value,
+            "closed": closed,
+            "bar": bar.to_dict(),
+        }
+    )
+
+
+def status_message(status: FeedStatus) -> str:
+    return json.dumps({"type": "status", **status.to_dict()})
+
+
+class MarketDataWorker:
+    def __init__(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        redis: Redis,
+        registry: SourceRegistry,
+        clock: Clock | None = None,
+        reconcile_interval: float = 5.0,
+        publish_interval: float = 0.2,
+        persist_interval: float = 1.0,
+    ) -> None:
+        self.sessionmaker = sessionmaker
+        self.redis = redis
+        self.registry = registry
+        self.clock = clock or LiveClock()
+        self.reconcile_interval = reconcile_interval
+        self.publish_interval = publish_interval
+        self.persist_interval = persist_interval
+
+        self.feeds: dict[str, Feed] = {
+            name: src.create_feed(self.on_event, self.on_status, self.clock)
+            for name, src in registry.sources.items()
+        }
+        self.statuses: dict[str, FeedStatus] = {}
+        self.tracked: dict[str, Tracked] = {}
+        self._by_symbol: dict[tuple[str, str], Tracked] = {}
+        self._dirty_snapshots: set[str] = set()
+        self._dirty_bars: dict[tuple[str, Timeframe], Bar] = {}
+        self._closed_bars: list[tuple[str, Timeframe, Bar]] = []
+        self._to_persist: list[tuple[str, Timeframe, Bar]] = []
+        self._reconcile_now = asyncio.Event()
+
+    # ------------------------------------------------------------------ event intake
+
+    async def on_event(self, source: str, event: MarketEvent) -> None:
+        t = self._by_symbol.get((source, event.symbol))
+        if t is None:
+            return  # late message for something we just unsubscribed
+        if t.snapshot.apply(event):
+            self._dirty_snapshots.add(t.instrument_id)
+        if isinstance(event, Trade):
+            for update in t.builder.on_trade(event):
+                self._on_bar(t.instrument_id, update)
+
+    def _on_bar(self, instrument_id: str, update: BarUpdate) -> None:
+        key = (instrument_id, update.timeframe)
+        if update.closed:
+            self._dirty_bars.pop(key, None)
+            self._closed_bars.append((instrument_id, update.timeframe, update.bar))
+            self._to_persist.append((instrument_id, update.timeframe, update.bar))
+        else:
+            self._dirty_bars[key] = update.bar
+
+    async def on_status(self, status: FeedStatus) -> None:
+        self.statuses[status.source] = status
+        log.info(
+            "feed %s: %s%s",
+            status.source,
+            status.state,
+            f" ({status.detail})" if status.detail else "",
+        )
+        await self._write_status(status)
+        await self.redis.publish(keys.STATUS_CHANNEL, status_message(status))
+
+    async def _write_status(self, status: FeedStatus) -> None:
+        await self.redis.set(
+            keys.status_key(status.source), status_message(status), ex=keys.STATUS_TTL_SECONDS
+        )
+
+    # ------------------------------------------------------------------ subscriptions
+
+    async def wanted_ids(self) -> set[str]:
+        async with self.sessionmaker() as session:
+            wanted = await watched_instrument_ids(session)
+        async for key in self.redis.scan_iter(match=keys.WANT_PATTERN, count=500):
+            wanted.add(str(key).rsplit(":", 1)[-1])
+        return wanted
+
+    async def reconcile(self) -> None:
+        wanted = await self.wanted_ids()
+        for iid in set(self.tracked) - wanted:
+            t = self.tracked.pop(iid)
+            self._by_symbol.pop((t.source, t.symbol), None)
+
+        new_ids = wanted - set(self.tracked)
+        added: dict[str, list[str]] = defaultdict(list)
+        if new_ids:
+            async with self.sessionmaker() as session:
+                rows = (
+                    (
+                        await session.execute(
+                            select(Instrument).where(
+                                Instrument.id.in_(new_ids),
+                                Instrument.status == InstrumentStatus.ACTIVE,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            for inst in rows:
+                src = self.registry.for_exchange(inst.exchange_code)
+                if src is None:
+                    continue
+                t = Tracked(
+                    inst.id,
+                    inst.symbol,
+                    src.name,
+                    L1Snapshot(inst.id, inst.symbol, src.name),
+                    BarBuilder(ZoneInfo(inst.exchange.timezone)),
+                )
+                self.tracked[inst.id] = t
+                self._by_symbol[(src.name, inst.symbol)] = t
+                added[src.name].append(inst.symbol)
+
+        for name, feed in self.feeds.items():
+            feed.set_symbols({t.symbol for t in self.tracked.values() if t.source == name})
+
+        for name, symbols in added.items():
+            try:
+                for event in await self.registry.sources[name].fetch_snapshots(symbols):
+                    await self.on_event(name, event)
+            except SourceUnavailable as exc:
+                log.warning("initial snapshot from %s failed: %s", name, exc)
+
+    # ------------------------------------------------------------------ periodic work
+
+    async def publish(self) -> None:
+        now = self.clock.now()
+        for t in self.tracked.values():
+            for update in t.builder.flush(now):
+                self._on_bar(t.instrument_id, update)
+
+        if not (self._dirty_snapshots or self._dirty_bars or self._closed_bars):
+            return
+        pipe = self.redis.pipeline(transaction=False)
+        for iid in self._dirty_snapshots:
+            if (tr := self.tracked.get(iid)) is not None:
+                msg = quote_message(tr.snapshot)
+                pipe.set(keys.snapshot_key(iid), msg)
+                pipe.publish(keys.quote_channel(iid), msg)
+        for iid, tf, bar in self._closed_bars:
+            pipe.publish(keys.bar_channel(iid, tf), bar_message(iid, tf, bar, closed=True))
+        for (iid, tf), bar in self._dirty_bars.items():
+            pipe.publish(keys.bar_channel(iid, tf), bar_message(iid, tf, bar, closed=False))
+        self._dirty_snapshots.clear()
+        self._dirty_bars.clear()
+        self._closed_bars.clear()
+        await pipe.execute()
+
+    async def persist(self) -> None:
+        if not self._to_persist:
+            return
+        batch, self._to_persist = self._to_persist, []
+        grouped: dict[tuple[str, Timeframe], list[Bar]] = defaultdict(list)
+        for iid, tf, bar in batch:
+            grouped[(iid, tf)].append(bar)
+        async with self.sessionmaker() as session:
+            for (iid, tf), bars in grouped.items():
+                await upsert_bars(session, iid, tf, bars, "live", overwrite=False)
+            await session.commit()
+
+    async def _every(self, interval: float, fn: Any, name: str) -> None:
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await fn()
+            except Exception:
+                log.exception("worker %s step failed", name)
+
+    async def _reconcile_loop(self) -> None:
+        while True:
+            try:
+                await self.reconcile()
+            except Exception:
+                log.exception("reconcile failed")
+            self._reconcile_now.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._reconcile_now.wait(), self.reconcile_interval)
+
+    async def _control_loop(self) -> None:
+        pubsub = self.redis.pubsub()
+        await pubsub.subscribe(keys.CONTROL_CHANNEL)
+        try:
+            async for msg in pubsub.listen():
+                if msg.get("type") == "message":
+                    self._reconcile_now.set()
+        finally:
+            await pubsub.aclose()
+
+    async def _status_heartbeat(self) -> None:
+        for status in self.statuses.values():
+            await self._write_status(status)
+
+    async def run(self) -> None:
+        for name, reason in self.registry.disabled.items():
+            await self.on_status(FeedStatus(name, FeedState.DISABLED, self.clock.now(), reason))
+        for name in self.feeds:
+            await self.on_status(FeedStatus(name, FeedState.IDLE, self.clock.now()))
+        log.info("market-data worker started (sources: %s)", ", ".join(self.feeds) or "none")
+        try:
+            async with asyncio.TaskGroup() as tg:
+                for feed in self.feeds.values():
+                    tg.create_task(feed.run())
+                tg.create_task(self._reconcile_loop())
+                tg.create_task(self._control_loop())
+                tg.create_task(self._every(self.publish_interval, self.publish, "publish"))
+                tg.create_task(self._every(self.persist_interval, self.persist, "persist"))
+                tg.create_task(self._every(5.0, self._status_heartbeat, "status"))
+        finally:
+            try:
+                await self.persist()
+            except Exception:
+                log.exception("final persist failed")

@@ -32,15 +32,34 @@ services:
 
   backend:
     build: ./backend
-    environment:
+    command: ["api"]
+    environment: &backend-env
       VT_ENV: ${VT_ENV:-dev}
       VT_API_KEY: ${VT_API_KEY:?Set VT_API_KEY in .env (copy .env.example)}
       VT_DATABASE_URL: postgresql+asyncpg://${VT_POSTGRES_USER:-voidtrader}:${VT_POSTGRES_PASSWORD:-voidtrader}@db:5432/${VT_POSTGRES_DB:-voidtrader}
       VT_REDIS_URL: redis://redis:6379/0
+      VT_ALPACA_KEY_ID: ${VT_ALPACA_KEY_ID:-}
+      VT_ALPACA_SECRET_KEY: ${VT_ALPACA_SECRET_KEY:-}
+      VT_ALPACA_FEED: ${VT_ALPACA_FEED:-iex}
     depends_on:
       db: { condition: service_healthy }
       redis: { condition: service_healthy }
     ports: ["127.0.0.1:${VT_API_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  # Streams live prices from the providers into Redis and stores bars.
+  marketdata:
+    build: ./backend
+    command: ["marketdata"]
+    environment: *backend-env
+    depends_on:
+      backend: { condition: service_healthy }  # migrations have run
     restart: unless-stopped
 
   frontend:

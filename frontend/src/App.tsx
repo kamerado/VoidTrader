@@ -5,6 +5,7 @@ import { Layout } from "./components/Layout";
 import { ComingSoon } from "./pages/ComingSoon";
 import { LoginPage } from "./pages/LoginPage";
 import { MarketsPage } from "./pages/MarketsPage";
+import { TradePage } from "./pages/TradePage";
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { apiKey } = useAuth();
@@ -22,16 +23,10 @@ export function App() {
           </RequireAuth>
         }
       >
-        <Route index element={<Navigate to="/markets" replace />} />
+        <Route index element={<Navigate to="/trade" replace />} />
         <Route path="/markets" element={<MarketsPage />} />
-        <Route
-          path="/trade"
-          element={
-            <ComingSoon title="Trade" phase="Phase 2–3">
-              Order ticket, positions, open orders and the trade blotter.
-            </ComingSoon>
-          }
-        />
+        <Route path="/trade" element={<TradePage />} />
+        <Route path="/trade/:instrumentId" element={<TradePage />} />
         <Route
           path="/portfolio"
           element={
@@ -48,7 +43,7 @@ export function App() {
             </ComingSoon>
           }
         />
-        <Route path="*" element={<Navigate to="/markets" replace />} />
+        <Route path="*" element={<Navigate to="/trade" replace />} />
       </Route>
     </Routes>
   );

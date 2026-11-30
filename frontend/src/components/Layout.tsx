@@ -1,14 +1,55 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { NavLink, Outlet } from "react-router";
 import { api } from "../api";
 import { useAuth } from "../auth";
+import { SOURCE_LABEL } from "../format";
+import { useFeedStatuses, useStreamState } from "../hooks";
+import { stream } from "../stream";
 
 const NAV = [
-  { to: "/markets", label: "Markets" },
   { to: "/trade", label: "Trade" },
+  { to: "/markets", label: "Markets" },
   { to: "/portfolio", label: "Portfolio" },
   { to: "/bots", label: "Bots" },
 ];
+
+const FEED_CLASS: Record<string, string> = {
+  connected: "dot-ok",
+  idle: "dot-idle",
+  connecting: "dot-warn",
+  disconnected: "dot-bad",
+  disabled: "dot-off",
+};
+
+/** One dot per market-data source, plus a warning while the live stream is down. */
+function FeedBadges() {
+  const statuses = useFeedStatuses();
+  const { state } = useStreamState();
+  if (state === "connecting" || state === "closed") {
+    return (
+      <span className="health" title="Live data connection to the backend">
+        <span className="dot dot-warn" /> Reconnecting…
+      </span>
+    );
+  }
+  return (
+    <>
+      {Object.values(statuses)
+        .sort((a, b) => a.source.localeCompare(b.source))
+        .map((s) => (
+          <span
+            key={s.source}
+            className="health"
+            title={`${SOURCE_LABEL[s.source] ?? s.source} data (${s.source}): ${s.state}${s.detail ? ` — ${s.detail}` : ""}`}
+          >
+            <span className={`dot ${FEED_CLASS[s.state] ?? ""}`} />
+            {SOURCE_LABEL[s.source] ?? s.source}
+          </span>
+        ))}
+    </>
+  );
+}
 
 function HealthDot() {
   const { data, isError } = useQuery({
@@ -34,7 +75,14 @@ function HealthDot() {
 }
 
 export function Layout() {
-  const { logout } = useAuth();
+  const { apiKey, logout } = useAuth();
+
+  useEffect(() => {
+    if (!apiKey) return;
+    stream.start(apiKey);
+    return () => stream.stop();
+  }, [apiKey]);
+
   return (
     <div className="app">
       <header className="topbar">
@@ -51,6 +99,9 @@ export function Layout() {
           ))}
         </nav>
         <div className="topbar-right">
+          <span className="hide-narrow feeds">
+            <FeedBadges />
+          </span>
           <HealthDot />
           <button className="btn-ghost" onClick={logout}>
             Sign out

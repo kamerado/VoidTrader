@@ -1,0 +1,62 @@
+import { vi } from "vitest";
+
+/** Minimal stand-in for the browser WebSocket used by StreamClient. */
+export class FakeSocket {
+  static readonly OPEN = 1;
+  static instances: FakeSocket[] = [];
+  readyState = 0;
+  sent: unknown[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onclose: ((ev: { code: number }) => void) | null = null;
+
+  constructor(public url: string) {
+    FakeSocket.instances.push(this);
+  }
+  send(data: string) {
+    this.sent.push(JSON.parse(data));
+  }
+  close(code = 1000) {
+    this.readyState = 3;
+    this.onclose?.({ code });
+  }
+  // test helpers
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  receive(msg: unknown) {
+    this.onmessage?.({ data: JSON.stringify(msg) });
+  }
+}
+
+/** lightweight-charts draws on <canvas>, which jsdom lacks — replace it with no-ops. */
+export function chartLibraryMock() {
+  const scale = () => ({ applyOptions: vi.fn() });
+  const series = () => ({
+    setData: vi.fn(),
+    update: vi.fn(),
+    applyOptions: vi.fn(),
+    priceScale: scale,
+    createPriceLine: vi.fn(),
+  });
+  return {
+    createChart: () => ({
+      addSeries: series,
+      priceScale: scale,
+      subscribeCrosshairMove: vi.fn(),
+      applyOptions: vi.fn(),
+      timeScale: () => ({ setVisibleLogicalRange: vi.fn() }),
+      panes: () => [],
+      removeSeries: vi.fn(),
+      removePane: vi.fn(),
+      remove: vi.fn(),
+    }),
+    CandlestickSeries: {},
+    HistogramSeries: {},
+    LineSeries: {},
+    CrosshairMode: { Normal: 0 },
+    LineStyle: { Dashed: 2 },
+    TickMarkType: { Year: 0, Month: 1, DayOfMonth: 2, Time: 3, TimeWithSeconds: 4 },
+  };
+}
