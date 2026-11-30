@@ -1,0 +1,12 @@
+# Normalise line endings so the repo works identically on Linux, macOS and Windows.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.parquet binary

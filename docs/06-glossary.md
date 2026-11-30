@@ -1,0 +1,67 @@
+# 06 — Glossary
+
+| Term | Meaning |
+|---|---|
+| **Ask / Offer** | Lowest price a seller currently accepts |
+| **Bid** | Highest price a buyer currently pays |
+| **Spread** | Ask − bid. An implicit cost of trading |
+| **Mid** | (bid + ask) / 2 |
+| **Last** | Price of the most recent trade |
+| **NBBO** | National Best Bid and Offer: best bid/ask across all US exchanges |
+| **SIP** | Securities Information Processor: the consolidated US market-data feed that computes the NBBO |
+| **Order book / CLOB** | All resting limit orders at a venue, sorted by price then time |
+| **Level 1 / 2 / 3** | Top of book / depth by price level / every individual order |
+| **Matching engine** | Exchange software that pairs buy and sell orders |
+| **Maker / Taker** | Order that adds liquidity (rests) / removes it (executes immediately) |
+| **Slippage** | Difference between expected and actual fill price |
+| **Market impact** | How much your own order moves the price |
+| **Liquidity** | How easily you can trade size without moving the price |
+| **OMS** | Order Management System: tracks orders through their lifecycle |
+| **EMS / SOR** | Execution Management System / Smart Order Router: chooses where and how to execute |
+| **FIX** | Financial Information eXchange: standard protocol for orders and executions |
+| **Execution report** | Message telling you an order was accepted, filled, cancelled, etc. |
+| **TIF** | Time in force: DAY, GTC, IOC, FOK, GTD, OPG, CLS |
+| **Bracket order** | Entry + take-profit + stop-loss, with the exits linked OCO |
+| **OCO / OTO** | One-Cancels-Other / One-Triggers-Other |
+| **Trailing stop** | Stop that follows price by a set distance |
+| **Long / Short** | Own it (profit if up) / borrowed and sold it (profit if down) |
+| **Locate / HTB** | Confirmation shares can be borrowed for shorting / Hard-To-Borrow |
+| **Margin** | Borrowing from the broker. Also the collateral required for leveraged positions |
+| **Buying power** | How much you can buy right now given cash + margin |
+| **Maintenance margin** | Minimum equity % you must keep. Below it you get a **margin call** |
+| **Reg T** | US rule: initial margin 50% (2:1 leverage) for stocks |
+| **PDT** | Pattern Day Trader rule (US) for frequent day traders on margin |
+| **Settlement (T+1)** | Cash and shares formally exchange one business day after the trade |
+| **Clearing house** | Central counterparty guaranteeing trades (DTCC, OCC, CME Clearing) |
+| **PFOF** | Payment For Order Flow: wholesalers pay brokers to execute their retail orders |
+| **Dark pool / ATS** | Private trading venue without a public order book |
+| **MIC** | ISO 10383 Market Identifier Code, e.g. XNYS (NYSE), XNAS (Nasdaq) |
+| **Tick size** | Minimum price increment |
+| **Lot** | Trading unit size (stocks: 100 = round lot. Forex: 100k = standard lot) |
+| **Pip** | Forex price unit, typically 0.0001 (0.01 for JPY pairs) |
+| **Swap / Rollover** | Interest charged or paid for holding forex/CFD positions overnight |
+| **CFD** | Contract for Difference: cash-settled bet on price, broker is counterparty (not offered in US) |
+| **Leverage** | Position size ÷ your margin, e.g. 30:1 |
+| **Perpetual (perp)** | Crypto futures with no expiry, anchored to spot via **funding rate** |
+| **Futures contract** | Agreement to buy/sell at a future date. Has a multiplier, tick value, expiry |
+| **Mark-to-market** | Revaluing positions at current prices (futures settle P&L daily) |
+| **Option: call / put** | Right to buy / sell at the strike price before expiry |
+| **Strike / Expiry** | Option's exercise price / last valid date |
+| **IV** | Implied volatility: the volatility implied by an option's market price |
+| **Greeks** | Option sensitivities: delta (price), gamma (delta's change), theta (time), vega (volatility) |
+| **OPRA** | Consolidated US options data feed |
+| **OHLCV** | Open, High, Low, Close, Volume: a bar/candle |
+| **VWAP** | Volume-Weighted Average Price |
+| **TWAP** | Time-Weighted Average Price: split an order evenly over time |
+| **Corporate action** | Split, dividend, merger, symbol change, etc. |
+| **Adjusted prices** | Historical prices rewritten to remove the effect of splits/dividends |
+| **Backtest** | Running a strategy on historical data |
+| **Walk-forward** | Repeatedly optimise on one period and test on the next |
+| **Look-ahead bias** | Backtest uses information that wasn't available yet |
+| **Survivorship bias** | Backtest ignores assets that were delisted |
+| **Overfitting** | Strategy tuned to past noise and fails on new data |
+| **Sharpe ratio** | (Return − risk-free) ÷ volatility. Risk-adjusted return |
+| **Sortino ratio** | Like Sharpe but only penalises downside volatility |
+| **Max drawdown** | Largest peak-to-trough equity decline |
+| **Expectancy** | Average profit per trade = win% × avg win − loss% × avg loss |
+| **Paper trading** | Simulated trading with real data and fake money |

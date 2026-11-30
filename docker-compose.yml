@@ -1,0 +1,53 @@
+# Full stack: docker compose up --build   →   UI at http://localhost:8080
+# Ports bind to 127.0.0.1 only, so nothing is exposed to your network.
+name: voidtrader
+
+x-db-env: &db-env
+  POSTGRES_USER: ${VT_POSTGRES_USER:-voidtrader}
+  POSTGRES_PASSWORD: ${VT_POSTGRES_PASSWORD:-voidtrader}
+  POSTGRES_DB: ${VT_POSTGRES_DB:-voidtrader}
+
+services:
+  db:
+    image: timescale/timescaledb:latest-pg17
+    environment: *db-env
+    ports: ["127.0.0.1:${VT_DB_PORT:-5432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:${VT_REDIS_PORT:-6379}:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment:
+      VT_ENV: ${VT_ENV:-dev}
+      VT_API_KEY: ${VT_API_KEY:?Set VT_API_KEY in .env (copy .env.example)}
+      VT_DATABASE_URL: postgresql+asyncpg://${VT_POSTGRES_USER:-voidtrader}:${VT_POSTGRES_PASSWORD:-voidtrader}@db:5432/${VT_POSTGRES_DB:-voidtrader}
+      VT_REDIS_URL: redis://redis:6379/0
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    ports: ["127.0.0.1:${VT_API_PORT:-8000}:8000"]
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    depends_on: [backend]
+    ports: ["127.0.0.1:${VT_UI_PORT:-8080}:80"]
+    restart: unless-stopped
+
+volumes:
+  pgdata:

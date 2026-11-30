@@ -1,0 +1,125 @@
+# 05 — Roadmap
+
+Each phase ends with something **usable**. "Done when" lists the acceptance criteria.
+Asset-class order: **crypto first** (free, real-time, 24/7, easy to test), then **US stocks/ETFs**,
+then **forex**, then **options/futures**.
+
+---
+
+## Phase 0: Foundations ✅ (done 2026-11-30)
+- Repo layout, `uv` + `npm`, Docker Compose (Postgres+TimescaleDB, Redis), CI on Ubuntu + Windows (lint, type-check, tests, Linux compose smoke test)
+- `core`: Decimal money/price types, UTC clock abstraction (`LiveClock` / `SimClock`), event bus, IDs, config/secrets
+- `refdata`: Exchange + Instrument tables. Seeded from Nasdaq Trader (all US-listed stocks/ETFs) and Coinbase (crypto pairs), with an offline fixture fallback
+  - *Moved to Phase 4:* trading calendar/session tables, which only matter once orders depend on market hours
+- FastAPI skeleton with health check, OpenAPI docs, API-key auth. React app shell with routing and dark theme
+
+**Done when:** `docker compose up` starts everything, and the UI shows an instrument search backed by the DB. ✔ Verified on Windows and in Linux containers.
+
+**Known follow-ups:** search ranking uses heuristics until Phase 1 brings volume data to rank by popularity. The
+UI signs in with the API key stored in the browser, which is fine for single-user self-hosting; real
+session auth arrives with multi-user (Phase 9). `shortable`/`marginable` flags are defaults until a broker feed (Alpaca assets) supplies real ones.
+
+## Phase 1: Real market data
+- Market-data adapter interface + normalised `Quote / Trade / Bar` events
+- Adapters: **Coinbase** (crypto WS), **Alpaca** (stocks: IEX free tier, REST history + WS)
+- Subscription manager, Redis fan-out, staleness detection, reconnect + backfill
+- Bars: store 1m bars, aggregate higher timeframes. History endpoint
+- UI: **watchlists** with live bid/ask/last/change, **candlestick chart** (Lightweight Charts) with
+  timeframes and live updating last bar, basic indicators overlay (SMA/EMA/VWAP/RSI/volume)
+
+**Done when:** I can watch BTC-USD and AAPL tick live on a chart and in a watchlist, and history loads instantly.
+
+## Phase 2: Simulated broker core ⭐ (heart of the system)
+- `accounts`: paper account with starting balance, **double-entry ledger**, positions, FIFO lots, realised/unrealised P&L, equity
+- `oms`: order model + FIX-style state machine, `client_order_id` idempotency, full `OrderEvent` audit trail
+- Order types: **market, limit, stop, stop-limit**. TIF: **DAY, GTC, IOC, FOK**
+- `simexchange`: conservative fill engine (fill at bid/ask, trade-through for limits), commission model
+- `risk`: buying-power check (cash account), qty/price validation against tick/lot size, stale-quote rejection
+- API: place/cancel/replace order, list orders/positions/account. WebSocket stream of order & account updates
+- Reset/deposit paper money
+
+**Done when:** I can buy 0.1 BTC and 10 AAPL, see the fill at the real ask, see the position's P&L move
+with the live market, sell it, and see realised P&L and the balance change correctly. Ledger sums reconcile
+exactly (automated test).
+
+## Phase 3: Trading UI → 🎯 MVP
+- Order ticket (side, type, qty / $ notional, limit/stop prices, TIF, estimated cost, buying power)
+- Click-to-trade from chart, order lines on chart (drag to modify)
+- Panels: **Positions**, **Open Orders**, **Order History**, **Fills/Trade blotter**, **Account summary**
+- Portfolio page: equity curve, allocation, daily P&L
+- Notifications (fills, rejects), keyboard shortcuts, multi-panel resizable layout
+
+**Done when:** practicing trading feels like a real platform for crypto and US stocks. **This is the MVP.**
+
+## Phase 4: Realism pack
+- US equity **sessions & calendar**: pre/regular/after-hours, holidays, early closes, `extended_hours` flag, DAY expiry
+- **Margin account**: Reg-T buying power, maintenance margin, margin calls/liquidation, margin interest
+- **Short selling**: shortable/HTB flags, borrow fees, dividend liability. Configurable **PDT** rule set
+- **Advanced orders**: trailing stop, bracket, OCO, OTO, MOC/LOC, fractional shares, notional orders
+- **Corporate actions**: splits, cash dividends, symbol changes, delistings (daily job)
+- Configurable **fill/slippage/latency/partial-fill models**, regulatory fees (SEC/TAF)
+- Halts (if provider exposes them), price collars, fat-finger checks
+- Optional upgrade: paid **SIP/NBBO** stock data adapter (Alpaca paid or Polygon/Massive)
+
+**Done when:** a margin account behaves the way IBKR/Schwab paper accounts do on the cases we document
+in tests (short, margin call, split, dividend, DAY order expiry at close).
+
+## Phase 5: Strategy SDK + backtester
+- `voidtrader-sdk` package: `Strategy` base class, lifecycle hooks, indicator library, order helpers, sizing, scheduler, logging
+- **Event-driven backtester** reusing OMS/fill engine/accounts with `SimClock` + historical replay
+- Historical data pipeline: download & cache to Parquet (bars first, ticks later)
+- Backtest report: metrics, equity & drawdown charts, trade list, monthly heatmap, benchmark comparison
+- Parameter optimisation (grid/random) + walk-forward. Look-ahead/survivorship guards
+- In-browser code editor (Monaco) for strategies. Example strategies (SMA cross, RSI reversion, ORB, pairs, DCA, grid)
+
+**Done when:** I write an SMA-cross bot, backtest it on 2 years of AAPL 5-min bars in under a minute, and get a full report.
+
+## Phase 6: Live paper bots
+- Sandboxed bot runner (separate processes, resource limits), bound to dedicated paper (sub-)accounts
+- Platform-enforced risk guardrails, kill switch, auto-stop on errors/limits
+- Bot dashboard: status, P&L, equity, orders, logs, custom plots. State persistence + reconciliation on restart
+- **Public bot API** (REST + WS, Alpaca-style) so external bots in any language can trade the paper accounts
+- Webhook signal endpoint (TradingView-alert style)
+- Template bots: Grid, DCA, Rebalance, TWAP
+
+**Done when:** the same SMA-cross code that was backtested runs live on paper for a week, unattended,
+and its fills are consistent with what the backtester would have produced for that week.
+
+## Phase 7: Forex
+- OANDA practice-account adapter (streaming prices + history)
+- Forex account type: leverage, margin per position, pip value, lots, P&L conversion to base currency
+- Daily **swap/rollover** at 17:00 NY, weekend gap handling, 24/5 sessions
+- Spread-based commission model. Forex-specific order-ticket UI (lots, pips, SL/TP in pips)
+
+**Done when:** EUR/USD, GBP/JPY etc. can be traded with leverage, and swaps/margin match a real broker's
+published calculations in tests.
+
+## Phase 8: Options & futures
+- **Futures**: contract specs (multiplier, tick value, expiry), continuous-contract charts, daily mark-to-market, initial/maintenance margin, roll helper
+- **Options**: option chains, Greeks & IV (Black-Scholes/Bjerksund-Stensland), multi-leg orders (verticals, iron condors), exercise/assignment/expiry processing, risk graphs
+- Data adapters: Polygon/Massive options, Databento CME/OPRA
+
+## Phase 9: Platform extras (pick and choose)
+- Screeners / scanners, price & indicator **alerts**, news & fundamentals panel
+- Level 2 / depth-of-market ladder (crypto first), time & sales
+- **Visual (no-code) strategy builder**
+- Replay mode: "trade a past day as if it were live" (uses the backtest engine, which makes good practice)
+- Journal & analytics: tag trades, notes, stats by setup/time-of-day/symbol
+- Desktop wrapper (Tauri), mobile-friendly layout
+- **Multi-user / public**: auth, per-user accounts, leaderboards, **data licensing workstream** (see `02-market-data.md` §5),
+  bring-your-own-API-key, per-bot containers, horizontal scaling
+
+---
+
+## Suggested order of work inside the MVP (Phases 0–3)
+
+1. `core` money/time types + tests
+2. Instrument master + Coinbase adapter → see live prices in a terminal
+3. Ledger + accounts + positions (pure logic, heavily unit-tested)
+4. OMS state machine + fill engine (pure logic, replay-tested with recorded quotes)
+5. FastAPI endpoints + WebSocket streams
+6. Frontend: watchlist → chart → order ticket → positions/orders panels
+7. Alpaca stock adapter + basic US session check
+
+Steps 3 and 4 are **pure logic without network access**, so they're the best place to invest in tests:
+record a few minutes of real quotes once, then replay them in tests forever.
