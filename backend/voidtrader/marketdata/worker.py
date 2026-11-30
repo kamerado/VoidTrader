@@ -26,6 +26,8 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from voidtrader.broker.config import BrokerConfig
+from voidtrader.broker.engine import SimExchange
 from voidtrader.core.clock import Clock, LiveClock
 from voidtrader.marketdata import keys
 from voidtrader.marketdata.bars import BarBuilder, BarUpdate
@@ -107,6 +109,20 @@ class MarketDataWorker:
         self._closed_bars: list[tuple[str, Timeframe, Bar]] = []
         self._to_persist: list[tuple[str, Timeframe, Bar]] = []
         self._reconcile_now = asyncio.Event()
+        #: The simulated exchange (fill engine), attached by ``attach_exchange``.
+        self.exchange: SimExchange | None = None
+
+    def attach_exchange(self, cfg: BrokerConfig) -> SimExchange:
+        """Run the fill engine in this process so it sees every tick."""
+        self.exchange = SimExchange(
+            self.sessionmaker,
+            self.redis,
+            cfg,
+            self.clock,
+            snapshot_for=lambda iid: t.snapshot if (t := self.tracked.get(iid)) else None,
+            on_interest_changed=self._reconcile_now.set,
+        )
+        return self.exchange
 
     # ------------------------------------------------------------------ event intake
 
@@ -119,6 +135,8 @@ class MarketDataWorker:
         if isinstance(event, Trade):
             for update in t.builder.on_trade(event):
                 self._on_bar(t.instrument_id, update)
+        if self.exchange is not None:
+            self.exchange.on_market_event(t.instrument_id, event, t.snapshot)
 
     def _on_bar(self, instrument_id: str, update: BarUpdate) -> None:
         key = (instrument_id, update.timeframe)
@@ -152,6 +170,8 @@ class MarketDataWorker:
             wanted = await watched_instrument_ids(session)
         async for key in self.redis.scan_iter(match=keys.WANT_PATTERN, count=500):
             wanted.add(str(key).rsplit(":", 1)[-1])
+        if self.exchange is not None:  # working orders need prices to fill
+            wanted |= self.exchange.instrument_ids()
         return wanted
 
     async def reconcile(self) -> None:
@@ -281,6 +301,8 @@ class MarketDataWorker:
                 for feed in self.feeds.values():
                     tg.create_task(feed.run())
                 tg.create_task(self._reconcile_loop())
+                if self.exchange is not None:
+                    tg.create_task(self.exchange.run())
                 tg.create_task(self._control_loop())
                 tg.create_task(self._every(self.publish_interval, self.publish, "publish"))
                 tg.create_task(self._every(self.persist_interval, self.persist, "persist"))

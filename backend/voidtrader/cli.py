@@ -14,7 +14,12 @@ from voidtrader.refdata.service import count_instruments
 
 
 async def _seed(source: Source, if_empty: bool) -> int:
+    from datetime import UTC, datetime
+
+    from voidtrader.broker.accounts import ensure_default_account
     from voidtrader.watchlists.service import ensure_default_watchlist
+
+    settings = get_settings()
 
     engine = make_engine(get_settings().database_url)
     try:
@@ -22,9 +27,15 @@ async def _seed(source: Source, if_empty: bool) -> int:
             if if_empty and await count_instruments(session) > 0:
                 print("instruments already present; skipping seed")
                 await ensure_default_watchlist(session)
+                await ensure_default_account(
+                    session, settings.broker_starting_balance, datetime.now(UTC)
+                )
                 return 0
             report = await seed(session, source)
             await ensure_default_watchlist(session)
+            await ensure_default_account(
+                session, settings.broker_starting_balance, datetime.now(UTC)
+            )
     finally:
         await engine.dispose()
     print(
@@ -39,6 +50,7 @@ async def _seed(source: Source, if_empty: bool) -> int:
 async def _marketdata() -> int:
     from redis.asyncio import Redis
 
+    from voidtrader.broker.config import BrokerConfig
     from voidtrader.marketdata.sources import build_registry
     from voidtrader.marketdata.worker import MarketDataWorker
 
@@ -50,7 +62,9 @@ async def _marketdata() -> int:
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     registry = build_registry(settings)
     try:
-        await MarketDataWorker(make_sessionmaker(engine), redis, registry).run()
+        worker = MarketDataWorker(make_sessionmaker(engine), redis, registry)
+        worker.attach_exchange(BrokerConfig.from_settings(settings))  # simulated fills
+        await worker.run()
     finally:
         await registry.aclose()
         await redis.aclose()

@@ -1,0 +1,234 @@
+"""Broker tables. Names and states follow the FIX protocol where one exists, so the model
+matches what real brokers expose (OrdStatus, ExecType, TimeInForce)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Enum,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from voidtrader.core.ids import new_id
+from voidtrader.db import Base, DecimalType, TimestampMixin, UTCDateTime, utcnow
+from voidtrader.refdata.models import Instrument
+
+
+def _enum(e: type[StrEnum], name: str) -> Enum:
+    return Enum(
+        e, name=name, values_callable=lambda x: [m.value for m in x], native_enum=False, length=20
+    )
+
+
+class AccountType(StrEnum):
+    CASH = "cash"  # no borrowing, no shorting (margin accounts arrive in Phase 4)
+
+
+class Side(StrEnum):
+    BUY = "buy"
+    SELL = "sell"
+
+
+class OrderType(StrEnum):
+    MARKET = "market"
+    LIMIT = "limit"
+    STOP = "stop"  # stop-market
+    STOP_LIMIT = "stop_limit"
+
+
+class TimeInForce(StrEnum):
+    DAY = "day"  # expires at the end of the trading day
+    GTC = "gtc"  # good 'til canceled
+    IOC = "ioc"  # immediate or cancel: fill now what you can, cancel the rest
+    FOK = "fok"  # fill or kill: fill everything now or nothing
+
+
+class OrderStatus(StrEnum):
+    NEW = "new"  # accepted, working
+    PARTIALLY_FILLED = "partially_filled"
+    FILLED = "filled"
+    CANCELED = "canceled"
+    EXPIRED = "expired"
+    REJECTED = "rejected"
+
+    @property
+    def is_open(self) -> bool:
+        return self in (OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+
+
+OPEN_STATUSES = (OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+
+
+class ExecType(StrEnum):
+    """What happened, as in a FIX execution report."""
+
+    NEW = "new"
+    REJECTED = "rejected"
+    TRIGGERED = "triggered"  # stop price reached
+    TRADE = "trade"  # (partial) fill
+    REPLACED = "replaced"
+    CANCELED = "canceled"
+    EXPIRED = "expired"
+
+
+class Liquidity(StrEnum):
+    MAKER = "maker"  # rested in the book, then filled (often cheaper fees)
+    TAKER = "taker"  # executed immediately against the book
+
+
+class LedgerAccount(StrEnum):
+    """Chart of accounts for double-entry bookkeeping (per paper account).
+    Signs: positive = debit, negative = credit. Every transaction sums to zero."""
+
+    CASH = "cash"  # asset
+    SECURITIES = "securities"  # asset, at cost (cost basis of open lots)
+    REALIZED_PNL = "realized_pnl"  # income (credit = profit)
+    FEES = "fees"  # expense
+    CAPITAL = "capital"  # deposits / resets (owner's equity)
+
+
+class Account(TimestampMixin, Base):
+    __tablename__ = "accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(64))
+    type: Mapped[AccountType] = mapped_column(
+        _enum(AccountType, "account_type"), default=AccountType.CASH
+    )
+    base_currency: Mapped[str] = mapped_column(String(10), default="USD")
+    starting_balance: Mapped[Decimal] = mapped_column(DecimalType())
+    settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class LedgerEntry(Base):
+    __tablename__ = "ledger_entries"
+    __table_args__ = (Index("ix_ledger_account_ledger", "account_id", "ledger", "currency"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    txn_id: Mapped[str] = mapped_column(String(36), index=True)  # groups balanced entries
+    ts: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    ledger: Mapped[LedgerAccount] = mapped_column(_enum(LedgerAccount, "ledger_account"))
+    currency: Mapped[str] = mapped_column(String(10))
+    amount: Mapped[Decimal] = mapped_column(DecimalType())
+    kind: Mapped[str] = mapped_column(String(20))  # deposit | trade | fee | reset
+    instrument_id: Mapped[str | None] = mapped_column(ForeignKey("instruments.id"))
+    order_id: Mapped[str | None] = mapped_column(String(36))
+    fill_id: Mapped[str | None] = mapped_column(String(36))
+    memo: Mapped[str | None] = mapped_column(String(200))
+
+
+class Position(Base):
+    """Current holding. Long-only in cash accounts. ``cost_basis`` = cost of open lots."""
+
+    __tablename__ = "positions"
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    instrument_id: Mapped[str] = mapped_column(ForeignKey("instruments.id"), primary_key=True)
+    qty: Mapped[Decimal] = mapped_column(DecimalType())
+    cost_basis: Mapped[Decimal] = mapped_column(DecimalType())
+    realized_pnl: Mapped[Decimal] = mapped_column(DecimalType(), default=Decimal(0))
+    opened_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+    instrument: Mapped[Instrument] = relationship(lazy="joined")
+
+
+class PositionLot(Base):
+    """A tax lot: one buy fill's remaining quantity. Sells consume lots oldest-first (FIFO)."""
+
+    __tablename__ = "position_lots"
+    __table_args__ = (Index("ix_lots_account_instrument", "account_id", "instrument_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    instrument_id: Mapped[str] = mapped_column(ForeignKey("instruments.id"))
+    fill_id: Mapped[str] = mapped_column(String(36))
+    opened_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    qty: Mapped[Decimal] = mapped_column(DecimalType())  # remaining
+    cost: Mapped[Decimal] = mapped_column(DecimalType())  # remaining cost (cents)
+
+
+class Order(TimestampMixin, Base):
+    __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("account_id", "client_order_id", name="uq_order_client_id"),
+        Index("ix_orders_account_status", "account_id", "status"),
+        Index("ix_orders_status_instrument", "status", "instrument_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    client_order_id: Mapped[str] = mapped_column(String(64))
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    instrument_id: Mapped[str] = mapped_column(ForeignKey("instruments.id"))
+    side: Mapped[Side] = mapped_column(_enum(Side, "order_side"))
+    type: Mapped[OrderType] = mapped_column(_enum(OrderType, "order_type"))
+    tif: Mapped[TimeInForce] = mapped_column(_enum(TimeInForce, "time_in_force"))
+    qty: Mapped[Decimal] = mapped_column(DecimalType())
+    limit_price: Mapped[Decimal | None] = mapped_column(DecimalType())
+    stop_price: Mapped[Decimal | None] = mapped_column(DecimalType())
+    status: Mapped[OrderStatus] = mapped_column(_enum(OrderStatus, "order_status"))
+    filled_qty: Mapped[Decimal] = mapped_column(DecimalType(), default=Decimal(0))
+    avg_fill_price: Mapped[Decimal | None] = mapped_column(DecimalType())
+    triggered: Mapped[bool] = mapped_column(Boolean, default=False)  # stop reached
+    #: Worst-case price used to hold buying power while a buy order works.
+    reserve_price: Mapped[Decimal | None] = mapped_column(DecimalType())
+    reject_reason: Mapped[str | None] = mapped_column(String(200))
+    source: Mapped[str] = mapped_column(String(16), default="api")  # ui | api | bot
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+    instrument: Mapped[Instrument] = relationship(lazy="joined")
+
+    @property
+    def remaining_qty(self) -> Decimal:
+        return self.qty - self.filled_qty
+
+
+class OrderEvent(Base):
+    """Audit trail: one row per execution report."""
+
+    __tablename__ = "order_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    ts: Mapped[datetime] = mapped_column(UTCDateTime())
+    exec_type: Mapped[ExecType] = mapped_column(_enum(ExecType, "exec_type"))
+    status: Mapped[OrderStatus] = mapped_column(_enum(OrderStatus, "order_status"))
+    fill_id: Mapped[str | None] = mapped_column(String(36))
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+    # Declared so the unit of work always inserts the order before its events.
+    order: Mapped[Order] = relationship(lazy="raise")
+
+
+class Fill(Base):
+    __tablename__ = "fills"
+    __table_args__ = (Index("ix_fills_account_ts", "account_id", "ts"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    instrument_id: Mapped[str] = mapped_column(ForeignKey("instruments.id"))
+    ts: Mapped[datetime] = mapped_column(UTCDateTime())
+    side: Mapped[Side] = mapped_column(_enum(Side, "order_side"))
+    qty: Mapped[Decimal] = mapped_column(DecimalType())
+    price: Mapped[Decimal] = mapped_column(DecimalType())
+    notional: Mapped[Decimal] = mapped_column(DecimalType())  # price * qty, rounded to cents
+    commission: Mapped[Decimal] = mapped_column(DecimalType())
+    liquidity: Mapped[Liquidity] = mapped_column(_enum(Liquidity, "liquidity"))
+    realized_pnl: Mapped[Decimal | None] = mapped_column(DecimalType())  # sells only
+
+    order: Mapped[Order] = relationship(lazy="raise")

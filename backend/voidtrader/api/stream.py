@@ -6,6 +6,8 @@ Protocol (JSON messages):
   client → {"action": "unsubscribe", "instruments": [id, ...]}
   client → {"action": "subscribe_bars", "instrument_id": id, "timeframe": "1m"}
   client → {"action": "unsubscribe_bars", "instrument_id": id, "timeframe": "1m"}
+  client → {"action": "subscribe_account", "account_id": id}   orders, fills, balance changes
+  client → {"action": "unsubscribe_account", "account_id": id}
   server → {"type": "auth", "ok": true}
   server → {"type": "quote", ...snapshot} | {"type": "bar", ...} | {"type": "status", ...}
   server → {"type": "error", "error": "..."}
@@ -30,6 +32,7 @@ from redis.asyncio import Redis
 from redis.asyncio.client import PubSub
 
 from voidtrader.api.routes_marketdata import read_statuses
+from voidtrader.broker.notify import account_channel
 from voidtrader.core.config import Settings
 from voidtrader.marketdata import keys
 from voidtrader.marketdata.types import Timeframe
@@ -51,6 +54,8 @@ class StreamSession:
         self.pubsub: PubSub = redis.pubsub()
         self.quotes: set[str] = set()
         self.bars: set[tuple[str, Timeframe]] = set()
+        self.accounts: set[str] = set()
+        self._seq = 0
         self.pending: dict[str, str] = {}
 
     # ------------------------------------------------------------------ helpers
@@ -123,6 +128,17 @@ class StreamSession:
             elif action == "unsubscribe_bars" and key in self.bars:
                 await self.pubsub.unsubscribe(keys.bar_channel(iid, tf))
                 self.bars.discard(key)
+        elif action in ("subscribe_account", "unsubscribe_account"):
+            acct = msg.get("account_id")
+            if not isinstance(acct, str) or not 0 < len(acct) <= 64:
+                await self._error("invalid account_id")
+                return
+            if action == "subscribe_account" and acct not in self.accounts:
+                await self.pubsub.subscribe(account_channel(acct))
+                self.accounts.add(acct)
+            elif action == "unsubscribe_account" and acct in self.accounts:
+                await self.pubsub.unsubscribe(account_channel(acct))
+                self.accounts.discard(acct)
         elif action == "ping":
             await self.ws.send_json({"type": "pong"})
         else:
@@ -140,6 +156,10 @@ class StreamSession:
             await self.handle(msg)
 
     def _conflation_key(self, channel: str, data: str) -> str:
+        if channel.startswith("acct:"):
+            # Order/fill updates are never merged: every state change is delivered.
+            self._seq += 1
+            return f"{channel}|{self._seq}"
         if channel.startswith("md:bar:"):
             # One slot per bar (by start time): updates to the same bar collapse, but a
             # closed bar is never dropped in favour of the next one.

@@ -1,0 +1,170 @@
+import json
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from voidtrader.broker.engine import SimExchange
+from voidtrader.marketdata import keys
+from voidtrader.marketdata.types import L1Snapshot
+
+D = Decimal
+
+
+async def find(client, symbol):
+    rows = (await client.get("/api/v1/instruments", params={"q": symbol})).json()
+    return next(r for r in rows if r["symbol"] == symbol)
+
+
+async def set_quote(client, inst, bid, ask, snaps=None):
+    """Put a live-looking snapshot where the worker would (Redis), and for the engine."""
+    now = datetime.now(UTC)
+    snap = L1Snapshot(
+        inst["id"],
+        inst["symbol"],
+        "fake",
+        bid=D(bid),
+        ask=D(ask),
+        bid_size=D(1),
+        ask_size=D(1),
+        quote_ts=now,
+    )
+    await client.app.state.redis.set(
+        keys.snapshot_key(inst["id"]), json.dumps({"type": "quote", **snap.to_dict()})
+    )
+    if snaps is not None:
+        snaps[inst["id"]] = snap
+
+
+def engine_for(client, snaps):
+    app = client.app
+    return SimExchange(
+        app.state.sessionmaker, app.state.redis, app.state.broker_cfg, app.state.clock, snaps.get
+    )
+
+
+async def new_account(client, balance="100000"):
+    r = await client.post("/api/v1/accounts", json={"name": "Test", "starting_balance": balance})
+    assert r.status_code == 201
+    return r.json()
+
+
+async def test_account_lifecycle(client):
+    acct = await new_account(client, "25000")
+    assert (acct["cash"], acct["equity"], acct["buying_power"], acct["total_pnl"]) == (
+        "25000",
+        "25000",
+        "25000",
+        "0",
+    )
+    url = f"/api/v1/accounts/{acct['id']}"
+    assert (await client.post(f"{url}/deposit", json={"amount": "500.50"})).json()[
+        "cash"
+    ] == "25500.5"
+    assert (await client.post(f"{url}/deposit", json={"amount": "-99999"})).status_code == 422
+    reset = (await client.post(f"{url}/reset")).json()
+    assert reset["cash"] == "25000" and reset["total_pnl"] == "0"
+    activity = (await client.get(f"{url}/activity")).json()
+    assert [a["kind"] for a in activity if a["ledger"] == "cash"] == ["reset", "deposit", "deposit"]
+    assert (await client.get("/api/v1/accounts/nope")).status_code == 404
+
+
+async def test_limit_order_crud(client):
+    acct = await new_account(client)
+    aapl = await find(client, "AAPL")
+    body = {
+        "account_id": acct["id"],
+        "instrument_id": aapl["id"],
+        "side": "buy",
+        "type": "limit",
+        "qty": "10",
+        "limit_price": "150",
+        "tif": "gtc",
+        "client_order_id": "my-1",
+    }
+    r = await client.post("/api/v1/orders", json=body)
+    assert r.status_code == 201
+    order = r.json()
+    assert order["status"] == "new" and order["limit_price"] == "150"
+
+    again = await client.post("/api/v1/orders", json=body)  # retry with same client id
+    assert again.status_code == 200 and again.json()["id"] == order["id"]
+
+    acct_now = (await client.get(f"/api/v1/accounts/{acct['id']}")).json()
+    assert acct_now["reserved"] == "1500" and acct_now["buying_power"] == "98500"
+
+    r = await client.patch(f"/api/v1/orders/{order['id']}", json={"limit_price": "149.5"})
+    assert r.json()["limit_price"] == "149.5"
+    assert (
+        await client.patch(f"/api/v1/orders/{order['id']}", json={"limit_price": "149.555"})
+    ).status_code == 422
+    opened = (
+        await client.get("/api/v1/orders", params={"account_id": acct["id"], "status": "open"})
+    ).json()
+    assert [o["id"] for o in opened] == [order["id"]]
+
+    assert (await client.delete(f"/api/v1/orders/{order['id']}")).json()["status"] == "canceled"
+    assert (await client.delete(f"/api/v1/orders/{order['id']}")).status_code == 409
+    detail = (await client.get(f"/api/v1/orders/{order['id']}")).json()
+    assert [e["exec_type"] for e in detail["events"]] == ["new", "replaced", "canceled"]
+
+
+async def test_rejection_returns_422_with_reason(client):
+    acct = await new_account(client)
+    aapl = await find(client, "AAPL")
+    await set_quote(client, aapl, "341.08", "370.18")  # IEX after the close
+    r = await client.post(
+        "/api/v1/orders",
+        json={"account_id": acct["id"], "instrument_id": aapl["id"], "side": "buy", "qty": "1"},
+    )
+    assert r.status_code == 422
+    assert "spread is 8.2%" in r.json()["detail"]
+    assert r.json()["order"]["status"] == "rejected"
+
+
+async def test_trade_round_trip_through_api_and_engine(client):
+    acct = await new_account(client)
+    btc = await find(client, "BTC-USD")
+    snaps: dict[str, L1Snapshot] = {}
+    engine = engine_for(client, snaps)
+    await set_quote(client, btc, "49999.99", "50000", snaps)
+
+    r = await client.post(
+        "/api/v1/orders",
+        json={"account_id": acct["id"], "instrument_id": btc["id"], "side": "buy", "qty": "0.1"},
+    )
+    assert r.status_code == 201 and r.json()["status"] == "new"  # accepted; engine fills next
+    await engine.process("arrive", r.json()["id"], None)
+
+    order = (await client.get(f"/api/v1/orders/{r.json()['id']}")).json()
+    assert order["status"] == "filled" and order["avg_fill_price"] == "50000"
+    assert order["fills"][0]["commission"] == "30"
+
+    await set_quote(client, btc, "51000", "51000.01", snaps)  # price rises
+    pos = (await client.get(f"/api/v1/accounts/{acct['id']}/positions")).json()
+    assert len(pos) == 1
+    p = pos[0]
+    assert (p["qty"], p["avg_price"], p["mark_price"], p["unrealized_pnl"]) == (
+        "0.1",
+        "50300",
+        "51000",
+        "70",
+    )
+    summary = (await client.get(f"/api/v1/accounts/{acct['id']}")).json()
+    assert summary["cash"] == "94970" and summary["equity"] == "100070"
+
+    r = await client.post(
+        "/api/v1/orders",
+        json={"account_id": acct["id"], "instrument_id": btc["id"], "side": "sell", "qty": "0.1"},
+    )
+    await engine.process("arrive", r.json()["id"], None)
+    fills = (await client.get("/api/v1/fills", params={"account_id": acct["id"]})).json()
+    assert [(f["side"], f["price"], f["realized_pnl"]) for f in fills] == [
+        ("sell", "51000", "39.4"),
+        ("buy", "50000", None),
+    ]
+    summary = (await client.get(f"/api/v1/accounts/{acct['id']}")).json()
+    assert (summary["cash"], summary["realized_pnl"], summary["total_pnl"]) == (
+        "100039.4",
+        "39.4",
+        "39.4",
+    )
+    assert (await client.get(f"/api/v1/accounts/{acct['id']}/positions")).json() == []

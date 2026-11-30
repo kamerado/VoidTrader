@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -32,6 +33,22 @@ class Settings(BaseSettings):
     alpaca_feed: Literal["iex", "sip"] = "iex"
     alpaca_stream_url: str = "wss://stream.data.alpaca.markets/v2"
     alpaca_data_url: str = "https://data.alpaca.markets"
+
+    # Simulated broker
+    broker_starting_balance: Decimal = Decimal(100_000)
+    #: Market orders need a quote at most this old (seconds). Older = market closed/stale.
+    broker_max_quote_age: float = 60.0
+    #: Market orders are refused when the bid/ask spread exceeds this % of mid — e.g. the
+    #: free IEX feed after the close. Use a limit order instead.
+    broker_max_spread_pct: Decimal = Decimal(5)
+    #: Extra % of the ask reserved from buying power while a market/stop buy is working.
+    broker_market_buffer_pct: Decimal = Decimal(2)
+    #: A market order that can't fill within this many seconds (no data) is rejected.
+    broker_market_timeout: float = 10.0
+    broker_crypto_taker_bps: Decimal = Decimal(60)
+    broker_crypto_maker_bps: Decimal = Decimal(40)
+    broker_equity_per_share: Decimal = Decimal(0)
+    broker_equity_min_commission: Decimal = Decimal(0)
 
     @model_validator(mode="after")
     def _check_api_key(self) -> Settings:

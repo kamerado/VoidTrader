@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import DateTime, Dialect, Numeric, String, TypeDecorator
+from sqlalchemy import DateTime, Dialect, Numeric, String, TypeDecorator, event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -79,12 +79,24 @@ class TimestampMixin:
 
 
 def make_engine(database_url: str) -> AsyncEngine:
-    if database_url.startswith("sqlite") and ":memory:" in database_url:
+    if not database_url.startswith("sqlite"):
+        return create_async_engine(database_url, pool_pre_ping=True)
+    if ":memory:" in database_url:
         # One shared connection so every session sees the same in-memory database.
-        return create_async_engine(
+        engine = create_async_engine(
             database_url, poolclass=StaticPool, connect_args={"check_same_thread": False}
         )
-    return create_async_engine(database_url, pool_pre_ping=True)
+    else:
+        engine = create_async_engine(database_url)
+
+    # SQLite ignores foreign keys unless asked; enforce them like Postgres does.
+    @event.listens_for(engine.sync_engine, "connect")
+    def _fk_on(dbapi_conn: Any, _record: Any) -> None:
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
+    return engine
 
 
 def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

@@ -12,9 +12,12 @@ from redis.asyncio import Redis
 
 from voidtrader import __version__
 from voidtrader.api.routes import protected, public
+from voidtrader.api.routes_broker import router as broker_router
 from voidtrader.api.routes_marketdata import router as marketdata_router
 from voidtrader.api.routes_watchlists import router as watchlists_router
 from voidtrader.api.stream import router as stream_router
+from voidtrader.broker.config import BrokerConfig
+from voidtrader.core.clock import Clock, LiveClock
 from voidtrader.core.config import Settings, get_settings
 from voidtrader.db import make_engine, make_sessionmaker
 from voidtrader.marketdata.history import HistoryService
@@ -27,6 +30,7 @@ def create_app(
     settings: Settings | None = None,
     redis_factory: Callable[[], Redis] | None = None,
     registry_factory: Callable[[Settings], SourceRegistry] = build_registry,
+    clock: Clock | None = None,
 ) -> FastAPI:
     """``redis_factory`` / ``registry_factory`` let tests inject fakes."""
     settings = settings or get_settings()
@@ -62,13 +66,22 @@ def create_app(
         openapi_url=f"{API_PREFIX}/openapi.json",
     )
     app.state.settings = settings
+    app.state.clock = clock or LiveClock()
+    app.state.broker_cfg = BrokerConfig.from_settings(settings)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    for router in (public, protected, marketdata_router, watchlists_router, stream_router):
+    for router in (
+        public,
+        protected,
+        marketdata_router,
+        watchlists_router,
+        broker_router,
+        stream_router,
+    ):
         app.include_router(router, prefix=API_PREFIX)
     logging.getLogger(__name__).info("VoidTrader %s starting (env=%s)", __version__, settings.env)
     return app

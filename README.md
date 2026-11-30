@@ -9,10 +9,11 @@ prices, and tracks a **fake balance** that rises and falls with your trades. It 
 No real money is ever involved.
 
 ## Status
-✅ **Phase 1 (live market data) complete.** Real-time crypto prices stream from Coinbase; US stocks
-stream from Alpaca once you add (free) API keys. Watchlists, live candlestick charts (1m–1D) with
-SMA/EMA/VWAP/RSI/volume, and on-demand historical bars cached in TimescaleDB.
-Next: Phase 2 (the simulated broker: orders, fills, positions, P&L). See the [roadmap](docs/05-roadmap.md).
+✅ **Phase 2 (simulated broker) complete.** Live market data (Coinbase crypto, Alpaca US stocks),
+watchlists and live charts, plus a paper broker: $100,000 fake balance, market/limit/stop/stop-limit
+orders filled against the real bid/ask, positions with FIFO cost basis, realized/unrealized P&L, and
+a double-entry ledger that reconciles to the cent.
+Next: Phase 3 (the trading UI: order ticket, positions, orders, portfolio). See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
 
@@ -60,6 +61,20 @@ Crypto works out of the box. For stocks and ETFs:
 The free plan streams the **IEX** exchange only (real prices, but ~2–3% of US volume, so spreads look
 wider and volume smaller than on a real broker). `VT_ALPACA_FEED=sip` switches to the paid
 consolidated feed. Details: [docs/02-market-data.md](docs/02-market-data.md).
+
+### Trying the broker before the trading UI exists
+
+Until Phase 3 adds the order ticket, trade from the interactive API docs:
+
+1. Open <http://localhost:8000/api/v1/docs>, click **Authorize**, paste your `VT_API_KEY`.
+2. `GET /accounts` → copy the id of the **Paper** account.
+3. `GET /instruments?q=BTC-USD` → copy the instrument id.
+4. `POST /orders` with e.g. `{"account_id": "…", "instrument_id": "…", "side": "buy", "qty": "0.01"}`.
+5. `GET /accounts/{id}`, `/positions`, `/orders`, `/fills`, `/activity` show the result.
+
+Rules worth knowing: market orders fill at the ask (buys) / bid (sells) and are refused when the quote
+is stale or the spread is over 5% (use a limit order); crypto pays 0.60% taker / 0.40% maker fees;
+cash accounts can't short or borrow; `POST /accounts/{id}/reset` starts over.
 
 ### How live data flows
 

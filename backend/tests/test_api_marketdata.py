@@ -210,3 +210,25 @@ def test_stream_quotes_bars_and_conflation(ws_app):
         assert ws.receive_json() == {"type": "error", "error": "invalid timeframe"}
         ws.send_json({"action": "dance"})
         assert ws.receive_json()["type"] == "error"
+
+
+def test_stream_account_updates_are_never_conflated(ws_app):
+    app, tc = ws_app
+    redis = app.state.redis
+    with tc.websocket_connect("/api/v1/stream") as ws:
+        ws.send_json({"action": "auth", "key": TEST_KEY})
+        assert ws.receive_json()["type"] == "auth"
+        ws.send_json({"action": "subscribe_account", "account_id": "acct-1"})
+        ws.send_json({"action": "ping"})
+        assert ws.receive_json() == {"type": "pong"}
+
+        async def burst():
+            for status in ("new", "partially_filled", "filled"):
+                await redis.publish(
+                    "acct:acct-1",
+                    json.dumps({"type": "order", "order": {"id": "o1", "status": status}}),
+                )
+
+        tc.portal.call(burst)
+        got = [ws.receive_json()["order"]["status"] for _ in range(3)]
+        assert got == ["new", "partially_filled", "filled"]  # every state change delivered

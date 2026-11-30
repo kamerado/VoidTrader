@@ -33,6 +33,10 @@ services:
   backend:
     build: ./backend
     command: ["api"]
+    # All VT_* settings from .env (e.g. VT_BROKER_*); the explicit values below win.
+    env_file: &backend-env-file
+      - path: .env
+        required: false
     environment: &backend-env
       VT_ENV: ${VT_ENV:-dev}
       VT_API_KEY: ${VT_API_KEY:?Set VT_API_KEY in .env (copy .env.example)}
@@ -57,6 +61,7 @@ services:
   marketdata:
     build: ./backend
     command: ["marketdata"]
+    env_file: *backend-env-file
     environment: *backend-env
     depends_on:
       backend: { condition: service_healthy }  # migrations have run

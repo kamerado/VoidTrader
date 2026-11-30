@@ -35,18 +35,26 @@ IEX ticks not yet observed (IEX trades 08:00–17:00 ET).
 **Known follow-ups:** stock trade-condition filtering (odd lots, out-of-sequence prints shouldn't move OHLC); a Coinbase
 `level2` book for depth/DOM (Phase 9); 1d bars for stocks include extended hours on the IEX feed; bar retention/compression policies.
 
-## Phase 2: Simulated broker core ⭐ (heart of the system)
-- `accounts`: paper account with starting balance, **double-entry ledger**, positions, FIFO lots, realised/unrealised P&L, equity
-- `oms`: order model + FIX-style state machine, `client_order_id` idempotency, full `OrderEvent` audit trail
+## Phase 2: Simulated broker core ⭐ ✅ (done 2026-11-30)
+- `accounts`: paper accounts with starting balance, **double-entry ledger** (cash / securities-at-cost / realized P&L / fees / capital), positions, FIFO tax lots (buy commissions in cost basis), realized/unrealized P&L, equity, buying power
+- `oms`: FIX-style order model and states, `client_order_id` idempotency, full `OrderEvent` audit trail (rejected orders kept with reason)
 - Order types: **market, limit, stop, stop-limit**. TIF: **DAY, GTC, IOC, FOK**
-- `simexchange`: conservative fill engine (fill at bid/ask, trade-through for limits), commission model
-- `risk`: buying-power check (cash account), qty/price validation against tick/lot size, stale-quote rejection
-- API: place/cancel/replace order, list orders/positions/account. WebSocket stream of order & account updates
-- Reset/deposit paper money
+- Fill engine (`broker/engine.py`, runs inside the market-data worker so it sees every tick): market at bid/ask; limits taker-on-arrival / maker-at-limit when resting, trade-through rule; stops trigger on quote or trade; account-level locking so cancels and fills never race
+- Fees: US stocks $0, crypto 0.60% taker / 0.40% maker (configurable `VT_BROKER_*`)
+- `risk`: buying power (incl. working orders), no short selling (cash account), tick/lot validation, **market orders refused on stale quotes or spreads > 5%** (e.g. IEX after the close)
+- API: accounts (create/deposit/withdraw/reset), orders (place/cancel/replace/list/detail), fills, positions, activity. Stream: `subscribe_account` for order/fill/balance updates
+- DAY expiry: 16:00 New York for stocks (weekends skipped), midnight UTC for crypto
 
 **Done when:** I can buy 0.1 BTC and 10 AAPL, see the fill at the real ask, see the position's P&L move
 with the live market, sell it, and see realised P&L and the balance change correctly. Ledger sums reconcile
 exactly (automated test).
+✔ Automated scenario test reconciles to the cent. Verified live on 2026-11-30 against Coinbase (fill at the exact
+ask, sell at the bid, ledger = cash). Stock fills await a market-hours check (IEX was closed; the stale-quote guard
+correctly refused the order).
+
+*Changed from plan / known gaps (most land in Phase 4):* no partial fills (orders fill completely);
+market orders outside market hours are refused rather than queued for the open; USD-quoted
+instruments only (no FX conversion yet); holidays not modelled for DAY expiry; no fat-finger price collars.
 
 ## Phase 3: Trading UI → 🎯 MVP
 - Order ticket (side, type, qty / $ notional, limit/stop prices, TIF, estimated cost, buying power)
