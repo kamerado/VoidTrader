@@ -287,7 +287,7 @@ async def test_cancel_and_replace(s, acct):
     assert (o.qty, o.limit_price, o.status) == (D(20), D(99), OrderStatus.NEW)
     with pytest.raises(ValueError, match="tick size"):
         await oms.replace_order(s, acct.id, o.id, T0, CFG, None, limit_price=D("99.001"))
-    o = await oms.cancel_order(s, acct.id, o.id, T0)
+    o, _ = await oms.cancel_order(s, acct.id, o.id, T0)
     assert o.status is OrderStatus.CANCELED
     with pytest.raises(oms.OrderNotOpen):
         await oms.cancel_order(s, acct.id, o.id, T0)

@@ -31,6 +31,7 @@ from voidtrader.broker.execution import (
     lock_account,
     record_event,
 )
+from voidtrader.broker.groups import apply_group_rules
 from voidtrader.broker.matching import (
     Action,
     Decision,
@@ -38,6 +39,7 @@ from voidtrader.broker.matching import (
     OrderTerms,
     available_size,
     evaluate,
+    trail_update,
 )
 from voidtrader.broker.models import (
     OPEN_STATUSES,
@@ -58,7 +60,7 @@ from voidtrader.refdata.models import AssetClass
 
 log = logging.getLogger(__name__)
 
-WorkKind = Literal["arrive", "tick", "expire", "timeout"]
+WorkKind = Literal["arrive", "tick", "expire", "timeout", "trail"]
 
 
 @dataclass(slots=True)
@@ -74,6 +76,13 @@ class WorkingOrder:
     asset_class: AssetClass = AssetClass.CRYPTO
     extended_hours: bool = False
     lot_size: Decimal = Decimal("0.00000001")
+    tick_size: Decimal = Decimal("0.01")
+    trail_amount: Decimal | None = None
+    trail_percent: Decimal | None = None
+    hwm: Decimal | None = None
+    #: Trailing stop moved in memory but not yet saved (saved at most once a second).
+    trail_dirty: bool = False
+    trail_saved: datetime | None = None
     #: Size already taken from the current quote (so one displayed size isn't used twice).
     quote_mark: datetime | None = None
     quote_used: Decimal = Decimal(0)
@@ -85,8 +94,26 @@ class WorkingOrder:
     def market_like(self) -> bool:
         """Fills at the touch: market orders and triggered stop-market orders."""
         return self.terms.type is OrderType.MARKET or (
-            self.terms.type is OrderType.STOP and self.terms.triggered
+            self.terms.type in (OrderType.STOP, OrderType.TRAILING_STOP) and self.terms.triggered
         )
+
+    @property
+    def trailing(self) -> bool:
+        return self.terms.type is OrderType.TRAILING_STOP and not self.terms.triggered
+
+    def update_trail(self, m: MarketState) -> bool:
+        """Follow the market; returns True if the stop moved."""
+        upd = trail_update(
+            self.terms.side, self.hwm, self.trail_amount, self.trail_percent, self.tick_size, m
+        )
+        if upd is None:
+            return False
+        self.hwm, stop = upd
+        if stop == self.terms.stop_price:
+            return False
+        self.terms = replace(self.terms, stop_price=stop)
+        self.trail_dirty = True
+        return True
 
 
 def _working(o: Order, resting: bool) -> WorkingOrder:
@@ -102,6 +129,10 @@ def _working(o: Order, resting: bool) -> WorkingOrder:
         o.instrument.asset_class,
         o.extended_hours,
         o.instrument.lot_size,
+        o.instrument.tick_size,
+        o.trail_amount,
+        o.trail_percent,
+        o.hwm,
     )
 
 
@@ -182,8 +213,14 @@ class SimExchange:
         for wo in list(orders.values()):
             if wo.id in self.busy or not wo.can_trade(now):
                 continue
+            if wo.trailing:
+                wo.update_trail(m)
             if evaluate(wo.terms, m, wo.resting).action is not Action.NONE:
                 self._submit("tick", wo.id, m)
+            elif wo.trail_dirty and (
+                wo.trail_saved is None or (now - wo.trail_saved).total_seconds() >= 1
+            ):
+                self._submit("trail", wo.id, m)
 
     def on_order_notice(self, order_id: str) -> None:
         """An order was created, replaced or canceled through the API."""
@@ -209,7 +246,13 @@ class SimExchange:
                 self._drop(order_id)
                 return
 
-            if kind == "expire":
+            changed: list[Order] = []
+            if (wo0 := self.by_id.get(order_id)) is not None and wo0.trail_dirty:
+                order.hwm, order.stop_price = wo0.hwm, wo0.terms.stop_price
+                wo0.trail_dirty, wo0.trail_saved = False, now
+            if kind == "trail":
+                pass  # just saved the moved stop above
+            elif kind == "expire":
                 close_order(s, order, OrderStatus.EXPIRED, now, "day order expired")
             elif kind == "timeout":
                 close_order(
@@ -225,6 +268,9 @@ class SimExchange:
                     snap = self.snapshot_for(order.instrument_id)
                     m = market_state(snap) if snap is not None else None
                 wo = self.by_id[order_id]
+                if wo.trailing and m is not None and wo.update_trail(m):
+                    order.hwm, order.stop_price = wo.hwm, wo.terms.stop_price
+                    wo.trail_dirty, wo.trail_saved = False, now
                 immediate = order.tif in (TimeInForce.IOC, TimeInForce.FOK)
                 if not wo.can_trade(now):
                     # Outside its session: it waits in the book (IOC/FOK can't wait).
@@ -254,10 +300,15 @@ class SimExchange:
                             else f"{tif} order was not marketable"
                         )
                         close_order(s, order, OrderStatus.CANCELED, now, reason)
+            if fill is not None or not order.status.is_open:
+                changed = await apply_group_rules(s, order, now, filled_now=fill is not None)
             await s.commit()
             if not order.status.is_open:
                 self._drop(order_id)
             await publish_order(self.redis, order, fill)
+            for other in changed:  # OCO partners canceled / bracket legs activated
+                await publish_order(self.redis, other)
+                self.on_order_notice(other.id)
 
     async def _try_fill(
         self,

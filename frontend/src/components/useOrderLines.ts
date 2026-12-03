@@ -14,6 +14,7 @@ import { sendPriceToTicket } from "./OrderTicket";
 const GRAB_PX = 6;
 const BUY = "#26a69a";
 const SELL = "#ef5350";
+const HELD = "#8a93a6"; // bracket legs waiting for the entry to fill
 
 interface ChartRefs {
   chart: IChartApi;
@@ -27,10 +28,18 @@ interface OrderLine {
   price: number;
 }
 
-const label = (o: Order, field: OrderLine["field"]) =>
-  `${o.side === "buy" ? "BUY" : "SELL"} ${field === "stop_price" ? "STP" : "LMT"} ${formatDecimal(
-    String(Number(o.qty) - Number(o.filled_qty)),
-  )}`;
+const label = (o: Order, field: OrderLine["field"]) => {
+  const kind = o.type === "trailing_stop" ? "TRAIL" : field === "stop_price" ? "STP" : "LMT";
+  const what = o.parent_id
+    ? field === "stop_price"
+      ? "SL"
+      : "TP"
+    : o.side === "buy"
+      ? "BUY"
+      : "SELL";
+  const qty = formatDecimal(String(Number(o.qty) - Number(o.filled_qty)));
+  return `${what} ${kind} ${qty}${o.status === "held" ? " (held)" : ""}`;
+};
 
 export function useOrderLines(
   refs: RefObject<ChartRefs | null>,
@@ -61,13 +70,15 @@ export function useOrderLines(
         const price = Number(value);
         const line = r.candles.createPriceLine({
           price,
-          color: o.side === "buy" ? BUY : SELL,
+          color: o.status === "held" ? HELD : o.side === "buy" ? BUY : SELL,
           lineWidth: 1,
           lineStyle: field === "stop_price" ? LineStyle.SparseDotted : LineStyle.Dashed,
           axisLabelVisible: true,
           title: label(o, field),
         });
-        lines.current.push({ line, order: o, field, price });
+        // Trailing stops move by themselves: draw them, but don't make them draggable.
+        if (o.type !== "trailing_stop") lines.current.push({ line, order: o, field, price });
+        else extra.current.push(line);
       }
     }
     const pos = positions?.find((p) => p.instrument.id === instrument.id);

@@ -44,6 +44,19 @@ class OrderType(StrEnum):
     LIMIT = "limit"
     STOP = "stop"  # stop-market
     STOP_LIMIT = "stop_limit"
+    #: Stop that follows the price at a fixed distance (amount or %) and never moves back.
+    TRAILING_STOP = "trailing_stop"
+
+
+class OrderClass(StrEnum):
+    SIMPLE = "simple"
+    #: Entry + take-profit + stop-loss; the exits activate when the entry fills and
+    #: cancel each other (OCO).
+    BRACKET = "bracket"
+    #: Two exits for an existing position; when one fills the other is canceled.
+    OCO = "oco"
+    #: One-triggers-other: an entry plus a single exit that activates when it fills.
+    OTO = "oto"
 
 
 class TimeInForce(StrEnum):
@@ -55,6 +68,7 @@ class TimeInForce(StrEnum):
 
 class OrderStatus(StrEnum):
     NEW = "new"  # accepted, working
+    HELD = "held"  # waiting for its parent (bracket/OTO legs); not working yet
     PARTIALLY_FILLED = "partially_filled"
     FILLED = "filled"
     CANCELED = "canceled"
@@ -67,12 +81,16 @@ class OrderStatus(StrEnum):
 
 
 OPEN_STATUSES = (OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+#: Not finished yet (working, or held until a parent fills) — what users see as "open".
+PENDING_STATUSES = (*OPEN_STATUSES, OrderStatus.HELD)
 
 
 class ExecType(StrEnum):
     """What happened, as in a FIX execution report."""
 
     NEW = "new"
+    HELD = "held"  # accepted, waiting for its parent to fill
+    TRAIL = "trail"  # trailing stop moved
     REJECTED = "rejected"
     TRIGGERED = "triggered"  # stop price reached
     TRADE = "trade"  # (partial) fill
@@ -187,6 +205,17 @@ class Order(TimestampMixin, Base):
     extended_hours: Mapped[bool] = mapped_column(Boolean, default=False)
     #: Worst-case price used to hold buying power while a buy order works.
     reserve_price: Mapped[Decimal | None] = mapped_column(DecimalType())
+    order_class: Mapped[OrderClass] = mapped_column(
+        _enum(OrderClass, "order_class"), default=OrderClass.SIMPLE
+    )
+    #: Bracket/OTO legs point at the entry order that activates them.
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"))
+    #: Orders sharing a group cancel each other when one fills (OCO).
+    oco_group: Mapped[str | None] = mapped_column(String(36), index=True)
+    #: Trailing stops: distance as a price amount or a percent, and the best price seen.
+    trail_amount: Mapped[Decimal | None] = mapped_column(DecimalType())
+    trail_percent: Mapped[Decimal | None] = mapped_column(DecimalType())
+    hwm: Mapped[Decimal | None] = mapped_column(DecimalType())
     reject_reason: Mapped[str | None] = mapped_column(String(200))
     source: Mapped[str] = mapped_column(String(16), default="api")  # ui | api | bot
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

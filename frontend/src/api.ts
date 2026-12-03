@@ -200,9 +200,11 @@ export const api = {
 // ------------------------------------------------------------------ broker
 
 export type Side = "buy" | "sell";
-export type OrderType = "market" | "limit" | "stop" | "stop_limit";
+export type OrderType = "market" | "limit" | "stop" | "stop_limit" | "trailing_stop";
+export type OrderClass = "simple" | "bracket" | "oco" | "oto";
 export type TimeInForce = "day" | "gtc" | "ioc" | "fok";
-export type OrderStatus = "new" | "partially_filled" | "filled" | "canceled" | "expired" | "rejected";
+export type OrderStatus =
+  "new" | "held" | "partially_filled" | "filled" | "canceled" | "expired" | "rejected";
 export const OPEN_STATUSES: OrderStatus[] = ["new", "partially_filled"];
 
 export interface Account {
@@ -252,6 +254,12 @@ export interface Order {
   status: OrderStatus;
   triggered: boolean;
   extended_hours: boolean;
+  order_class: OrderClass;
+  parent_id: string | null;
+  oco_group: string | null;
+  trail_amount: string | null;
+  trail_percent: string | null;
+  hwm: string | null;
   reject_reason: string | null;
   source: string;
   created_at: string | null;
@@ -332,6 +340,11 @@ export interface OrderRequest {
   client_order_id?: string;
   source?: "ui" | "api" | "bot";
   extended_hours?: boolean;
+  trail_amount?: string;
+  trail_percent?: string;
+  order_class?: OrderClass;
+  take_profit?: { limit_price: string };
+  stop_loss?: { stop_price: string; limit_price?: string };
 }
 
 export type EquityRange = "1d" | "1w" | "1m" | "3m" | "all";

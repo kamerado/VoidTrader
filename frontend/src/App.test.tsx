@@ -41,6 +41,8 @@ const ORDER: Order = {
   id: "o1", client_order_id: "c1", account_id: "acct", instrument_id: "btc", symbol: "BTC-USD",
   side: "buy", type: "market", tif: "day", qty: "0.01", filled_qty: "0", limit_price: null,
   stop_price: null, avg_fill_price: null, status: "new", triggered: false, extended_hours: false,
+  order_class: "simple", parent_id: null, oco_group: null, trail_amount: null, trail_percent: null,
+  hwm: null,
   reject_reason: null,
   source: "ui", created_at: null, updated_at: null, expires_at: null, closed_at: null,
 };

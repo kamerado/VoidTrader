@@ -93,6 +93,17 @@ class Env:
         async with self.maker() as s:
             order, _ = await _oms.place_order(s, r, q, self.clock.now(), CFG)
         self.engine.on_order_notice(order.id)
+        # Like the API: also hand the engine any linked legs (OCO partners work at once).
+        async with self.maker() as s:
+            from sqlalchemy import or_, select
+
+            conds = [Order.parent_id == order.id]
+            if order.oco_group:
+                conds.append(Order.oco_group == order.oco_group)
+            for leg_id in (
+                await s.execute(select(Order.id).where(or_(*conds), Order.id != order.id))
+            ).scalars():
+                self.engine.on_order_notice(leg_id)
         await self.drain()
         return await self.order(order.id)
 

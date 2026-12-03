@@ -282,3 +282,49 @@ async def test_extended_hours_flag_round_trips(client):
     assert r.status_code == 201 and r.json()["extended_hours"] is True
     cfg = (await client.get("/api/v1/broker/config")).json()
     assert cfg["fill_model"] == "size_limited" and cfg["taf_per_share"] == "0.000166"
+
+
+async def test_bracket_via_api_returns_held_legs(client):
+    acct = await new_account(client)
+    btc = await find(client, "BTC-USD")
+    await set_quote(client, btc, "99.99", "100")
+    r = await client.post(
+        "/api/v1/orders",
+        json={
+            "account_id": acct["id"],
+            "instrument_id": btc["id"],
+            "side": "buy",
+            "type": "limit",
+            "qty": "1",
+            "limit_price": "98",
+            "tif": "gtc",
+            "order_class": "bracket",
+            "take_profit": {"limit_price": "105"},
+            "stop_loss": {"stop_price": "95", "limit_price": "94.5"},
+        },
+    )
+    assert r.status_code == 201
+    body = r.json()
+    assert body["order_class"] == "bracket" and len(body["legs"]) == 2
+    legs = {leg["type"]: leg for leg in body["legs"]}
+    assert legs["limit"]["limit_price"] == "105" and legs["limit"]["status"] == "held"
+    assert legs["stop_limit"]["stop_price"] == "95" and legs["stop_limit"]["limit_price"] == "94.5"
+    assert legs["limit"]["parent_id"] == body["id"]
+    opened = (
+        await client.get("/api/v1/orders", params={"account_id": acct["id"], "status": "open"})
+    ).json()
+    assert len(opened) == 3  # entry + 2 held legs
+
+    r = await client.post(
+        "/api/v1/orders",
+        json={
+            "account_id": acct["id"],
+            "instrument_id": btc["id"],
+            "side": "sell",
+            "type": "trailing_stop",
+            "qty": "1",
+            "trail_percent": "5",
+            "trail_amount": "1",
+        },
+    )
+    assert r.status_code == 422 and "exactly one" in r.json()["detail"]

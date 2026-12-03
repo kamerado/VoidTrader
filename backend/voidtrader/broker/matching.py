@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from enum import StrEnum
 
 from voidtrader.broker.models import Liquidity, OrderType, Side
@@ -62,6 +62,38 @@ class OrderTerms:
     triggered: bool = False
 
 
+STOP_TYPES = (OrderType.STOP, OrderType.STOP_LIMIT, OrderType.TRAILING_STOP)
+
+
+def trail_stop_price(
+    side: Side, hwm: Decimal, amount: Decimal | None, percent: Decimal | None, tick: Decimal
+) -> Decimal:
+    """Stop level for a trailing stop whose best price so far is ``hwm``: below it for a
+    sell (rounded down to the tick), above it for a buy (rounded up)."""
+    dist = amount if amount is not None else hwm * (percent or Decimal(0)) / 100
+    raw = hwm - dist if side is Side.SELL else hwm + dist
+    rounding = ROUND_FLOOR if side is Side.SELL else ROUND_CEILING
+    return (raw / tick).to_integral_value(rounding) * tick
+
+
+def trail_update(
+    side: Side,
+    hwm: Decimal | None,
+    amount: Decimal | None,
+    percent: Decimal | None,
+    tick: Decimal,
+    m: MarketState,
+) -> tuple[Decimal, Decimal] | None:
+    """New (high-water mark, stop) if the market moved in the order's favour, else None.
+    A sell trails the bid upward; a buy trails the ask downward. It never moves back."""
+    ref = m.bid if side is Side.SELL else m.ask
+    if ref is None or ref <= 0:
+        return None
+    if hwm is not None and (ref <= hwm if side is Side.SELL else ref >= hwm):
+        return None
+    return ref, trail_stop_price(side, ref, amount, percent, tick)
+
+
 def stop_reached(side: Side, stop: Decimal, m: MarketState) -> bool:
     if side is Side.BUY:
         return (m.ask is not None and m.ask >= stop) or (
@@ -105,12 +137,13 @@ def evaluate(order: OrderTerms, m: MarketState, resting: bool) -> Decision:
     """``resting`` is False when the order is first seen (arrival, or just triggered/replaced)
     and True once it has been sitting in the book."""
     kind = order.type
-    if kind in (OrderType.STOP, OrderType.STOP_LIMIT) and not order.triggered:
-        assert order.stop_price is not None
+    if kind in STOP_TYPES and not order.triggered:
+        if order.stop_price is None:  # trailing stop with no price reference yet
+            return NO_ACTION
         return (
             Decision(Action.TRIGGER) if stop_reached(order.side, order.stop_price, m) else NO_ACTION
         )
-    if kind in (OrderType.MARKET, OrderType.STOP):
+    if kind in (OrderType.MARKET, OrderType.STOP, OrderType.TRAILING_STOP):
         return _market(order.side, m)
     assert order.limit_price is not None
     return _limit(order.side, order.limit_price, m, resting)

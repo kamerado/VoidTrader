@@ -16,6 +16,12 @@ export const money = (n: number | null | undefined, sign = false) =>
     ? "—"
     : `${sign && n > 0 ? "+" : ""}${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+const CLASS_HELP: Record<string, string> = {
+  bracket: "Entry with take-profit and stop-loss; the exits cancel each other",
+  oco: "One cancels the other: when one fills or is canceled, so is the other",
+  oto: "One triggers other: the exit activates when the entry fills",
+};
+
 const pnlClass = (n: number | null | undefined) =>
   n == null ? "" : n > 0 ? "up" : n < 0 ? "down" : "";
 
@@ -244,7 +250,19 @@ function OpenOrdersTab({ orders }: { orders: Order[] }) {
         {orders.map((o) => (
           <tr key={o.id}>
             <td>{time(o.created_at)}</td>
-            <td className="sym">{o.symbol}</td>
+            <td className="sym">
+              {o.parent_id && (
+                <span className="leg-mark" title="Exit leg">
+                  ↳{" "}
+                </span>
+              )}
+              {o.symbol}
+              {o.order_class !== "simple" && (
+                <span className="tag class-tag" title={CLASS_HELP[o.order_class]}>
+                  {o.order_class.toUpperCase()}
+                </span>
+              )}
+            </td>
             <td className={o.side === "buy" ? "up" : "down"}>{o.side.toUpperCase()}</td>
             <td>
               {o.type.replace("_", " ")}
@@ -259,8 +277,17 @@ function OpenOrdersTab({ orders }: { orders: Order[] }) {
               {formatDecimal(o.filled_qty)} / {formatDecimal(o.qty)}
             </td>
             <td className="num">
-              <EditablePrice order={o} field="stop_price" />{" "}
-              <EditablePrice order={o} field="limit_price" />
+              {o.type === "trailing_stop" ? (
+                <span title="Moves with the market; it never moves back">
+                  stop {formatDecimal(o.stop_price)} · trail{" "}
+                  {o.trail_percent ? `${o.trail_percent}%` : formatDecimal(o.trail_amount)}
+                </span>
+              ) : (
+                <>
+                  <EditablePrice order={o} field="stop_price" />{" "}
+                  <EditablePrice order={o} field="limit_price" />
+                </>
+              )}
               {o.type === "market" && "market"}
             </td>
             <td>{o.tif.toUpperCase()}</td>

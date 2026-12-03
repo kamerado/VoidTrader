@@ -98,10 +98,23 @@ ticket (Phase 4 order types); keyboard-driven order entry beyond B/S.
 
 *Not covered:* trading halts / LULD (needs Alpaca's status channel); early-close days aren't shaded differently.
 
-### 4b: Advanced orders — next
-Trailing stop, bracket (entry + take-profit + stop-loss), OCO, OTO, MOC/LOC, notional/fractional stock orders.
+### 4b: Advanced orders ✅ (done 2026-12-03)
+- **Trailing stop** (by amount or %): the stop follows the bid (sells) / ask (buys), never moves back, rounds to the
+  tick in the safe direction, triggers into a market order. The moving stop is saved at most once a second and
+  shown live on the chart
+- **Bracket** (entry + take-profit + stop-loss), **OTO** (entry + one exit), **OCO** (limit + stop exits for a position
+  you hold). Exit legs are `held` until the entry fills, then activate for the filled quantity (a partially filled
+  entry that's canceled activates them for what filled); an entry that never fills cancels them. OCO members cancel
+  each other on any fill or cancel, and share one reservation of shares
+- Validation mirrors Alpaca's rules (take-profit above / stop-loss below the entry for buys, DAY/GTC only, no
+  extended hours); held legs can be modified before the entry fills
+- UI: Trail order type with a starting-stop preview, Exits section (bracket/OTO) and OCO stop for sell limits,
+  TP/SL/TRAIL lines on the chart (held legs grey), order-class tags and leg markers in the Orders tab
 
-### 4c: Margin & short selling
+*Deferred:* MOC/LOC (needs official closing-auction prices); fractional / notional stock orders (needs each stock's
+fractionable flag from a broker feed).
+
+### 4c: Margin & short selling — next
 Reg-T margin account (2x/4x), maintenance margin, margin calls & liquidation, margin interest; short selling with
 shortable/HTB flags, borrow fees and dividend liability; configurable PDT rule set.
 

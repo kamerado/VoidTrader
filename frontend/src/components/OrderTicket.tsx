@@ -11,7 +11,15 @@ import {
 import { describeOrder, useAccount, useBrokerConfig, useOrders, usePositions } from "../account";
 import { formatDecimal } from "../format";
 import { useQuote } from "../hooks";
-import { estimate, isDecimal, qtyFromNotional, sessionNote, validateTicket } from "../ticket";
+import {
+  committedToSells,
+  estimate,
+  isDecimal,
+  orderClassFor,
+  qtyFromNotional,
+  sessionNote,
+  validateTicket,
+} from "../ticket";
 import { useToast } from "../toast";
 import { MarketStatus, useMarketSession } from "./MarketStatus";
 
@@ -27,7 +35,8 @@ const TYPES: { value: OrderType; label: string }[] = [
   { value: "market", label: "Market" },
   { value: "limit", label: "Limit" },
   { value: "stop", label: "Stop" },
-  { value: "stop_limit", label: "Stop limit" },
+  { value: "stop_limit", label: "Stop lmt" },
+  { value: "trailing_stop", label: "Trail" },
 ];
 
 const TIF_LABEL: Record<TimeInForce, string> = {
@@ -58,6 +67,12 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
   const [stop, setStop] = useState("");
   const [tif, setTif] = useState<TimeInForce>("day");
   const [extendedHours, setExtendedHours] = useState(false);
+  const [trailMode, setTrailMode] = useState<"pct" | "amt">("pct");
+  const [trailValue, setTrailValue] = useState("");
+  const [tpOn, setTpOn] = useState(false);
+  const [tp, setTp] = useState("");
+  const [slOn, setSlOn] = useState(false);
+  const [sl, setSl] = useState("");
   const { data: session } = useMarketSession(instrument);
   const isStock = session?.calendar === "us_equity";
 
@@ -81,9 +96,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
   }, [type]);
 
   const held = positions?.find((p) => p.instrument.id === instrument.id)?.qty ?? "0";
-  const committed = (openOrders ?? [])
-    .filter((o) => o.instrument_id === instrument.id && o.side === "sell")
-    .reduce((sum, o) => sum + Number(o.qty) - Number(o.filled_qty), 0);
+  const committed = committedToSells(openOrders ?? [], instrument.id);
   const available = String(Math.max(0, Number(held) - committed));
   const buyingPower = account ? Number(account.buying_power) : null;
 
@@ -93,7 +106,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
       ? limit
       : type === "stop"
         ? stop
-        : ((side === "buy" ? quote?.ask : quote?.bid) ?? "");
+        : ((side === "buy" ? quote?.ask : quote?.bid) ?? ""); // trailing: starts at the touch
   const qty =
     mode === "usd"
       ? isDecimal(refPrice)
@@ -101,6 +114,10 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         : ""
       : amount;
 
+  // Exits: a buy (market/limit) can carry a take-profit and/or stop-loss (bracket/OTO);
+  // a sell limit can carry a stop-loss (OCO) to protect a position you hold.
+  const exitsAllowed = side === "buy" && (type === "market" || type === "limit");
+  const ocoAllowed = side === "sell" && type === "limit";
   // Extended hours: stocks only, limit orders with DAY/GTC.
   const extendedAllowed = isStock && type === "limit" && (tif === "day" || tif === "gtc");
   const input = {
@@ -114,7 +131,13 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
     assetClass: instrument.asset_class,
     session: session?.state,
     extendedHours: extendedAllowed && extendedHours,
+    trail: { mode: trailMode, value: trailValue },
+    exits: {
+      tp: exitsAllowed && tpOn ? tp : undefined,
+      sl: (exitsAllowed || ocoAllowed) && slOn ? sl : undefined,
+    },
   };
+  const orderClass = orderClassFor(input);
   const note = sessionNote(input);
   const est = estimate(input);
   const problem = account
@@ -127,7 +150,9 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
       })
     : "No paper account selected.";
   const tifOptions: TimeInForce[] =
-    type === "stop" || type === "stop_limit" ? ["day", "gtc"] : ["day", "gtc", "ioc", "fok"];
+    type === "stop" || type === "stop_limit" || type === "trailing_stop" || orderClass !== "simple"
+      ? ["day", "gtc"]
+      : ["day", "gtc", "ioc", "fok"];
 
   const place = useMutation({
     mutationFn: () =>
@@ -142,11 +167,23 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         stop_price: type === "stop" || type === "stop_limit" ? stop : undefined,
         client_order_id: crypto.randomUUID(), // makes double-submits harmless
         source: "ui",
-        extended_hours: extendedAllowed && extendedHours,
+        extended_hours: orderClass === "simple" && extendedAllowed && extendedHours,
+        trail_amount: type === "trailing_stop" && trailMode === "amt" ? trailValue : undefined,
+        trail_percent: type === "trailing_stop" && trailMode === "pct" ? trailValue : undefined,
+        order_class: orderClass,
+        take_profit: input.exits.tp ? { limit_price: input.exits.tp } : undefined,
+        stop_loss: input.exits.sl ? { stop_price: input.exits.sl } : undefined,
       }),
     onSuccess: (order) => {
       setAmount("");
-      if (order.type !== "market") notify("info", "Order working", describeOrder(order));
+      if (order.type !== "market" || order.order_class !== "simple")
+        notify(
+          "info",
+          order.order_class === "simple"
+            ? "Order working"
+            : `${order.order_class.toUpperCase()} placed`,
+          describeOrder(order),
+        );
     },
     onError: (err) =>
       notify("error", "Order rejected", err instanceof ApiError ? err.message : String(err)),
@@ -234,6 +271,34 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         </small>
       </label>
 
+      {type === "trailing_stop" && (
+        <label className="field">
+          <span>
+            Trail by {trailMode === "pct" ? "percent" : `amount (${instrument.currency})`}
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => setTrailMode(trailMode === "pct" ? "amt" : "pct")}
+            >
+              {trailMode === "pct" ? "use amount" : "use %"}
+            </button>
+          </span>
+          <input
+            inputMode="decimal"
+            autoComplete="off"
+            value={trailValue}
+            placeholder={trailMode === "pct" ? "e.g. 5" : "e.g. 2.50"}
+            aria-label="Trail by"
+            onChange={(e) => setTrailValue(e.target.value.replace(",", "."))}
+          />
+          <small className="muted">
+            {est.price !== null
+              ? `Stop starts ≈ ${formatDecimal(est.price.toFixed(Math.min(8, instrument.tick_size.split(".")[1]?.length ?? 2)))} and follows the ${side === "sell" ? "bid up" : "ask down"}`
+              : `The stop follows the ${side === "sell" ? "bid up" : "ask down"}, never back`}
+          </small>
+        </label>
+      )}
+
       {(type === "stop" || type === "stop_limit") && (
         <label className="field">
           <span>Stop price</span>
@@ -272,6 +337,47 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
             </button>
           </div>
         </label>
+      )}
+
+      {(exitsAllowed || ocoAllowed) && (
+        <fieldset className="exits">
+          <legend>
+            {exitsAllowed ? "Exits (bracket)" : "Protect with a stop (OCO)"}
+            <span className="muted small"> — activate when filled; one cancels the other</span>
+          </legend>
+          {exitsAllowed && (
+            <div className="exit-row">
+              <label className="check">
+                <input type="checkbox" checked={tpOn} onChange={(e) => setTpOn(e.target.checked)} />
+                Take profit
+              </label>
+              <input
+                inputMode="decimal"
+                autoComplete="off"
+                value={tp}
+                disabled={!tpOn}
+                aria-label="Take-profit price"
+                placeholder="limit"
+                onChange={(e) => setTp(e.target.value.replace(",", "."))}
+              />
+            </div>
+          )}
+          <div className="exit-row">
+            <label className="check">
+              <input type="checkbox" checked={slOn} onChange={(e) => setSlOn(e.target.checked)} />
+              Stop loss
+            </label>
+            <input
+              inputMode="decimal"
+              autoComplete="off"
+              value={sl}
+              disabled={!slOn}
+              aria-label="Stop-loss price"
+              placeholder="stop"
+              onChange={(e) => setSl(e.target.value.replace(",", "."))}
+            />
+          </div>
+        </fieldset>
       )}
 
       <label className="field">

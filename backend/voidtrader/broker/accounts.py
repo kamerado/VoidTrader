@@ -14,7 +14,7 @@ from voidtrader.broker.config import BrokerConfig, QuoteView
 from voidtrader.broker.execution import close_order, lock_account
 from voidtrader.broker.ledger import Leg, balances, cash_round, post
 from voidtrader.broker.models import (
-    OPEN_STATUSES,
+    PENDING_STATUSES,
     Account,
     LedgerAccount,
     Order,
@@ -100,7 +100,7 @@ async def reset_account(session: AsyncSession, account_id: str, now: datetime) -
     open_orders = (
         (
             await session.execute(
-                select(Order).where(Order.account_id == acct.id, Order.status.in_(OPEN_STATUSES))
+                select(Order).where(Order.account_id == acct.id, Order.status.in_(PENDING_STATUSES))
             )
         )
         .scalars()

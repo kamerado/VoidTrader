@@ -13,8 +13,9 @@ No real money is ever involved.
 live charts with indicators, and a full paper-trading workflow: order ticket with exact cost/fee estimates,
 orders drawn on the chart (drag to modify), positions with live P&L, order history and fills, toasts,
 portfolio page with a P&L curve, and multiple paper accounts.
-Phase 4a (market hours, extended hours, size-limited fills, regulatory fees) is done; next is 4b
-(trailing stops, bracket and OCO orders). See the [roadmap](docs/05-roadmap.md).
+Phase 4a (market hours, extended hours, size-limited fills, regulatory fees) and 4b (trailing stops,
+bracket / OCO / OTO orders) are done; next is 4c (margin accounts and short selling).
+See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
 
@@ -76,6 +77,9 @@ and the account panel (bottom: positions, orders, history, fills).
   while the market is closed wait for the open. Pre/after-hours candles are shaded on the chart.
 - **Fills are size-limited**: an order takes no more than the size shown at the bid/ask, so big orders fill
   in pieces (set `VT_BROKER_FILL_MODEL=full` for instant full fills).
+- **Advanced orders**: *Trail* (a stop that follows the price by an amount or %), and **Exits** on a buy —
+  take-profit and/or stop-loss that activate when the entry fills and cancel each other (bracket / OTO).
+  On a sell limit you can add a stop-loss to make an OCO pair protecting a position you hold.
 - **Alt+click** the chart to use that price in the ticket. **Drag** an order line on the chart to move the order.
 - **B** / **S** switch the ticket between buy and sell; **/** jumps to symbol search.
 - **Portfolio** shows your P&L curve and allocation, and manages paper accounts (create, deposit, reset, delete).

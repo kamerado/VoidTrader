@@ -39,10 +39,15 @@ const TYPE_LABEL: Record<Order["type"], string> = {
   limit: "limit",
   stop: "stop",
   stop_limit: "stop-limit",
+  trailing_stop: "trailing stop",
 };
 
 /** One-line description of an order for notifications: "Buy 0.01 BTC-USD limit @ 58,000". */
 export function describeOrder(o: Order): string {
+  if (o.type === "trailing_stop") {
+    const trail = o.trail_percent ? `${o.trail_percent}%` : formatDecimal(o.trail_amount);
+    return `${o.side === "buy" ? "Buy" : "Sell"} ${formatDecimal(o.qty)} ${o.symbol} trailing stop ${trail}`;
+  }
   const price = o.type === "stop" ? o.stop_price : o.limit_price;
   const side = o.side === "buy" ? "Buy" : "Sell";
   return `${side} ${formatDecimal(o.qty)} ${o.symbol} ${TYPE_LABEL[o.type]}${price ? ` @ ${formatDecimal(price)}` : ""}`;

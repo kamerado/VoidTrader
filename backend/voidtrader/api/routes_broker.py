@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from voidtrader.api.deps import SessionDep, require_api_key
 from voidtrader.api.schemas import DecimalStr, InstrumentOut
@@ -26,11 +26,12 @@ from voidtrader.broker import oms
 from voidtrader.broker.config import BrokerConfig, QuoteView
 from voidtrader.broker.equity import day_start_baseline, equity_history
 from voidtrader.broker.models import (
-    OPEN_STATUSES,
+    PENDING_STATUSES,
     Account,
     Fill,
     LedgerEntry,
     Order,
+    OrderClass,
     OrderEvent,
     OrderType,
     Side,
@@ -168,6 +169,15 @@ class PositionOut(BaseModel):
     opened_at: datetime
 
 
+class TakeProfitIn(BaseModel):
+    limit_price: Decimal = Field(gt=0)
+
+
+class StopLossIn(BaseModel):
+    stop_price: Decimal = Field(gt=0)
+    limit_price: Decimal | None = Field(default=None, gt=0, description="Makes it a stop-limit")
+
+
 class OrderIn(BaseModel):
     account_id: str = Field(max_length=64)
     instrument_id: str = Field(max_length=64)
@@ -188,6 +198,15 @@ class OrderIn(BaseModel):
         default=False,
         description="Stocks: also trade 04:00-09:30 and 16:00-20:00 ET (limit orders only)",
     )
+    trail_amount: Decimal | None = Field(default=None, gt=0, description="Trailing stops")
+    trail_percent: Decimal | None = Field(default=None, gt=0, le=50, description="Trailing stops")
+    order_class: OrderClass = Field(
+        default=OrderClass.SIMPLE,
+        description="bracket: entry + take_profit + stop_loss; oto: entry + one exit; "
+        "oco: this limit order (take-profit) + stop_loss for a position you hold",
+    )
+    take_profit: TakeProfitIn | None = None
+    stop_loss: StopLossIn | None = None
 
 
 class ReplaceIn(BaseModel):
@@ -213,6 +232,12 @@ class OrderOut(BaseModel):
     status: str
     triggered: bool
     extended_hours: bool
+    order_class: str
+    parent_id: str | None
+    oco_group: str | None
+    trail_amount: str | None
+    trail_percent: str | None
+    hwm: str | None
     reject_reason: str | None
     source: str
     created_at: str | None
@@ -344,7 +369,9 @@ async def delete_account(account_id: str, request: Request, session: SessionDep)
     open_ids = list(
         (
             await session.execute(
-                select(Order.id).where(Order.account_id == acct.id, Order.status.in_(OPEN_STATUSES))
+                select(Order.id).where(
+                    Order.account_id == acct.id, Order.status.in_(PENDING_STATUSES)
+                )
             )
         ).scalars()
     )
@@ -485,9 +512,30 @@ async def activity(
 # --------------------------------------------------------------------------- orders
 
 
+async def group_members(session: SessionDep, order: Order) -> list[Order]:
+    """The other orders linked to ``order``: bracket/OTO legs or its OCO partner."""
+    conds = [Order.parent_id == order.id]
+    if order.oco_group:
+        conds.append(Order.oco_group == order.oco_group)
+    rows = (
+        (
+            await session.execute(
+                select(Order).where(or_(*conds), Order.id != order.id).order_by(Order.created_at)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return list(rows)
+
+
+class PlacedOut(OrderOut):
+    legs: list[OrderOut] = Field(default_factory=list, description="Linked exit orders")
+
+
 @router.post(
     "/orders",
-    response_model=OrderOut,
+    response_model=PlacedOut,
     status_code=status.HTTP_201_CREATED,
     responses={
         200: {"description": "Duplicate client_order_id: existing order"},
@@ -515,6 +563,12 @@ async def place_order(
         client_order_id=body.client_order_id,
         source=body.source,
         extended_hours=body.extended_hours,
+        trail_amount=body.trail_amount,
+        trail_percent=body.trail_percent,
+        order_class=body.order_class,
+        take_profit=body.take_profit.limit_price if body.take_profit else None,
+        stop_loss=body.stop_loss.stop_price if body.stop_loss else None,
+        stop_loss_limit=body.stop_loss.limit_price if body.stop_loss else None,
     )
     try:
         order, created = await oms.place_order(
@@ -528,12 +582,14 @@ async def place_order(
             status_code=422,
             content={"detail": exc.order.reject_reason, "order": order_dict(exc.order)},
         )
+    legs = await group_members(session, order)
     if created:
-        await notify_engine(redis, order.id)
-        await publish_order(redis, order)
+        for o in (order, *legs):
+            await notify_engine(redis, o.id)
+            await publish_order(redis, o)
     else:
         response.status_code = status.HTTP_200_OK
-    return order_dict(order)
+    return {**order_dict(order), "legs": [order_dict(o) for o in legs]}
 
 
 @router.get("/orders", response_model=list[OrderOut])
@@ -545,9 +601,9 @@ async def list_orders(
 ) -> list[dict[str, Any]]:
     stmt = select(Order).where(Order.account_id == account_id)
     if status_filter == "open":
-        stmt = stmt.where(Order.status.in_(OPEN_STATUSES))
+        stmt = stmt.where(Order.status.in_(PENDING_STATUSES))  # incl. held bracket legs
     elif status_filter == "closed":
-        stmt = stmt.where(Order.status.not_in(OPEN_STATUSES))
+        stmt = stmt.where(Order.status.not_in(PENDING_STATUSES))
     rows = (await session.execute(stmt.order_by(Order.created_at.desc()).limit(limit))).scalars()
     return [order_dict(o) for o in rows]
 
@@ -598,11 +654,15 @@ async def _owner(session: SessionDep, order_id: str) -> str:
 async def cancel_order(order_id: str, request: Request, session: SessionDep) -> dict[str, Any]:
     account_id = await _owner(session, order_id)
     try:
-        order = await oms.cancel_order(session, account_id, order_id, _clock(request).now())
+        order, changed = await oms.cancel_order(
+            session, account_id, order_id, _clock(request).now()
+        )
     except oms.OrderNotOpen as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    await notify_engine(request.app.state.redis, order.id)
-    await publish_order(request.app.state.redis, order)
+    redis = request.app.state.redis
+    for o in (order, *changed):  # the order plus OCO partners / held legs it canceled
+        await notify_engine(redis, o.id)
+        await publish_order(redis, o)
     return order_dict(order)
 
 

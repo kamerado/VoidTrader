@@ -15,13 +15,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from voidtrader.broker.config import BrokerConfig, QuoteView
 from voidtrader.broker.execution import close_order, lock_account, record_event
+from voidtrader.broker.groups import apply_group_rules
 from voidtrader.broker.ledger import cash_balance
+from voidtrader.broker.matching import MarketState, trail_update
 from voidtrader.broker.models import (
     OPEN_STATUSES,
+    PENDING_STATUSES,
     Account,
     ExecType,
     Liquidity,
     Order,
+    OrderClass,
     OrderStatus,
     OrderType,
     Position,
@@ -62,6 +66,15 @@ class OrderRequest:
     client_order_id: str | None = None
     source: str = "api"
     extended_hours: bool = False
+    #: Trailing stops: distance as a price amount or a percent (exactly one).
+    trail_amount: Decimal | None = None
+    trail_percent: Decimal | None = None
+    #: Order groups. Bracket = entry + take_profit + stop_loss; OTO = entry + one of them;
+    #: OCO = this limit order (the take-profit) + stop_loss, both exits for a position.
+    order_class: OrderClass = OrderClass.SIMPLE
+    take_profit: Decimal | None = None  # limit price of the take-profit leg
+    stop_loss: Decimal | None = None  # stop price of the stop-loss leg
+    stop_loss_limit: Decimal | None = None  # optional: makes the stop-loss a stop-limit
 
 
 # --------------------------------------------------------------------------- validation
@@ -74,6 +87,8 @@ def _validate_terms(
     qty: Decimal,
     limit: Decimal | None,
     stop: Decimal | None,
+    trail_amount: Decimal | None = None,
+    trail_percent: Decimal | None = None,
 ) -> str | None:
     if qty <= 0:
         return "quantity must be positive"
@@ -93,8 +108,21 @@ def _validate_terms(
                 return f"{name} price must be positive"
             if not is_multiple_of(price, inst.tick_size):
                 return f"{name} price must be a multiple of the tick size {inst.tick_size}"
-    if tif in (TimeInForce.IOC, TimeInForce.FOK) and needs_stop:
+    if tif in (TimeInForce.IOC, TimeInForce.FOK) and (
+        needs_stop or type_ is OrderType.TRAILING_STOP
+    ):
         return "stop orders cannot be IOC/FOK"
+    if type_ is OrderType.TRAILING_STOP:
+        if (trail_amount is None) == (trail_percent is None):
+            return "trailing stops need exactly one of trail_amount or trail_percent"
+        if trail_amount is not None and (
+            trail_amount <= 0 or not is_multiple_of(trail_amount, inst.tick_size)
+        ):
+            return f"trail amount must be a positive multiple of the tick size {inst.tick_size}"
+        if trail_percent is not None and not 0 < trail_percent <= 50:
+            return "trail percent must be more than 0 and at most 50"
+    elif trail_amount is not None or trail_percent is not None:
+        return f"{type_} orders take no trail"
     return None
 
 
@@ -112,9 +140,12 @@ def reserve_price(
     if type_ in (OrderType.LIMIT, OrderType.STOP_LIMIT):
         return limit
     buffer = 1 + cfg.market_buffer_pct / 100
-    ref = stop if type_ is OrderType.STOP else (quote.ask if quote else None)
-    if type_ is OrderType.STOP and quote and quote.ask and stop is not None:
+    stopish = type_ in (OrderType.STOP, OrderType.TRAILING_STOP)
+    ref = stop if stopish else (quote.ask if quote else None)
+    if stopish and quote and quote.ask and stop is not None:
         ref = max(stop, quote.ask)
+    elif stopish and ref is None and quote and quote.ask:
+        ref = quote.ask
     return None if ref is None else ref * buffer
 
 
@@ -136,15 +167,21 @@ async def reserved_cash(
         .all()
     )
     total = Decimal(0)
+    groups: dict[str, Decimal] = {}  # OCO members share one reservation (only one can fill)
     for o in rows:
         if o.id == exclude_order_id:
             continue
         price = _stored_reserve(o)
         if price is None:
             continue
-        notional = price * o.remaining_qty
-        total += notional * (1 + cfg.fees.rate(o.instrument.asset_class, Liquidity.TAKER))
-    return total
+        cost = (
+            price * o.remaining_qty * (1 + cfg.fees.rate(o.instrument.asset_class, Liquidity.TAKER))
+        )
+        if o.oco_group:
+            groups[o.oco_group] = max(groups.get(o.oco_group, Decimal(0)), cost)
+        else:
+            total += cost
+    return total + sum(groups.values(), Decimal(0))
 
 
 def _stored_reserve(o: Order) -> Decimal | None:
@@ -169,7 +206,16 @@ async def reserved_qty(
         .scalars()
         .all()
     )
-    return sum((o.remaining_qty for o in rows if o.id != exclude_order_id), Decimal(0))
+    total = Decimal(0)
+    groups: dict[str, Decimal] = {}  # OCO exits share the same shares: count them once
+    for o in rows:
+        if o.id == exclude_order_id:
+            continue
+        if o.oco_group:
+            groups[o.oco_group] = max(groups.get(o.oco_group, Decimal(0)), o.remaining_qty)
+        else:
+            total += o.remaining_qty
+    return total + sum(groups.values(), Decimal(0))
 
 
 def price_guard(
@@ -310,6 +356,9 @@ async def place_order(
         instrument=inst,
         created_at=now,
         updated_at=now,
+        order_class=req.order_class,
+        trail_amount=req.trail_amount,
+        trail_percent=req.trail_percent,
     )
     reason = None
     if inst.status is not InstrumentStatus.ACTIVE:
@@ -320,7 +369,16 @@ async def place_order(
             f"{account.base_currency} instruments only (currency conversion comes later)"
         )
     else:
-        reason = _validate_terms(inst, req.type, req.tif, req.qty, req.limit_price, req.stop_price)
+        reason = _validate_terms(
+            inst,
+            req.type,
+            req.tif,
+            req.qty,
+            req.limit_price,
+            req.stop_price,
+            req.trail_amount,
+            req.trail_percent,
+        )
     # Extended hours only exist for stocks (crypto trades around the clock): ignore otherwise.
     order.extended_hours = req.extended_hours and uses_calendar(inst.asset_class)
     if (
@@ -330,6 +388,26 @@ async def place_order(
     ):
         reason = "extended-hours orders must be limit orders with DAY or GTC time in force"
     if reason is None:
+        reason = _validate_group(req, inst, quote)
+    # Trailing stops start from the current bid (sell) / ask (buy); without a quote the
+    # engine sets the starting point on the first tick.
+    if (
+        reason is None
+        and req.type is OrderType.TRAILING_STOP
+        and quote is not None
+        and (
+            start := trail_update(
+                req.side,
+                None,
+                req.trail_amount,
+                req.trail_percent,
+                inst.tick_size,
+                MarketState(quote.bid, quote.ask),
+            )
+        )
+    ):
+        order.hwm, order.stop_price = start
+    if reason is None:
         reason, order.reserve_price = await _risk_check(
             session,
             account,
@@ -338,7 +416,7 @@ async def place_order(
             req.type,
             req.qty,
             req.limit_price,
-            req.stop_price,
+            order.stop_price,
             quote,
             now,
             cfg,
@@ -356,16 +434,132 @@ async def place_order(
             inst.asset_class, inst.exchange.timezone, now, order.extended_hours
         )
     record_event(session, order, ExecType.NEW, now)
+    for leg in _make_legs(order, req, now):
+        session.add(leg)
+        record_event(
+            session,
+            leg,
+            ExecType.NEW if leg.status is OrderStatus.NEW else ExecType.HELD,
+            now,
+            group=order.order_class.value,
+        )
     await session.commit()
     return order, True
 
 
-async def _open_order(session: AsyncSession, account_id: str, order_id: str) -> Order:
+def _validate_group(req: OrderRequest, inst: Instrument, quote: QuoteView | None) -> str | None:
+    cls = req.order_class
+    tp, sl, sl_limit = req.take_profit, req.stop_loss, req.stop_loss_limit
+    if cls is OrderClass.SIMPLE:
+        if tp is not None or sl is not None or sl_limit is not None:
+            return "take_profit / stop_loss need order_class bracket, oto or oco"
+        return None
+    if req.tif not in (TimeInForce.DAY, TimeInForce.GTC):
+        return f"{cls} orders must be DAY or GTC"
+    if req.extended_hours:
+        return f"{cls} orders can't use extended hours"
+    for name, price in (("take-profit", tp), ("stop-loss", sl), ("stop-loss limit", sl_limit)):
+        if price is not None and (price <= 0 or not is_multiple_of(price, inst.tick_size)):
+            return f"{name} price must be a positive multiple of the tick size {inst.tick_size}"
+    if sl_limit is not None and sl is None:
+        return "stop_loss_limit needs a stop_loss price"
+    if cls is OrderClass.OCO:
+        if req.type is not OrderType.LIMIT or tp is not None or sl is None:
+            return "an OCO is a limit order (the take-profit) plus a stop_loss price"
+        exit_side = req.side
+        take: Decimal | None = req.limit_price
+        stop: Decimal | None = sl
+    else:
+        if req.type not in (OrderType.MARKET, OrderType.LIMIT):
+            return f"{cls} entries must be market or limit orders"
+        if cls is OrderClass.BRACKET and (tp is None or sl is None):
+            return "a bracket needs both take_profit and stop_loss"
+        if cls is OrderClass.OTO and (tp is None) == (sl is None):
+            return "an OTO needs exactly one of take_profit or stop_loss"
+        exit_side = Side.SELL if req.side is Side.BUY else Side.BUY
+        take, stop = tp, sl
+        base = req.limit_price or (
+            (quote.ask if req.side is Side.BUY else quote.bid) if quote else None
+        )
+        if base is not None:
+            if take is not None and (take <= base if req.side is Side.BUY else take >= base):
+                return (
+                    f"take-profit {take} must be {'above' if req.side is Side.BUY else 'below'} "
+                    f"the entry price ({base})"
+                )
+            if stop is not None and (stop >= base if req.side is Side.BUY else stop <= base):
+                return (
+                    f"stop-loss {stop} must be {'below' if req.side is Side.BUY else 'above'} "
+                    f"the entry price ({base})"
+                )
+    if (
+        take is not None
+        and stop is not None
+        and (take <= stop if exit_side is Side.SELL else take >= stop)
+    ):
+        return "the take-profit must be on the profitable side of the stop-loss"
+    if (
+        sl_limit is not None
+        and stop is not None
+        and (sl_limit > stop if exit_side is Side.SELL else sl_limit < stop)
+    ):
+        return "a stop-loss limit must be at or beyond its stop price"
+    return None
+
+
+def _make_legs(parent: Order, req: OrderRequest, now: datetime) -> list[Order]:
+    """Exit legs for a group. Bracket/OTO legs are held until the entry fills; OCO legs
+    work immediately (they are exits for an existing position)."""
+    if req.order_class is OrderClass.SIMPLE:
+        return []
+    oco = req.order_class is OrderClass.OCO
+    held = not oco
+    exit_side = parent.side if oco else (Side.SELL if parent.side is Side.BUY else Side.BUY)
+    group = new_id() if (oco or req.order_class is OrderClass.BRACKET) else None
+    if oco:
+        parent.oco_group = group
+
+    def leg(type_: OrderType, limit: Decimal | None, stop: Decimal | None, suffix: str) -> Order:
+        o = Order(
+            id=new_id(),
+            client_order_id=f"{parent.client_order_id[:58]}-{suffix}",
+            account_id=parent.account_id,
+            instrument_id=parent.instrument_id,
+            side=exit_side,
+            type=type_,
+            tif=parent.tif,
+            qty=parent.qty,
+            limit_price=limit,
+            stop_price=stop,
+            status=OrderStatus.HELD if held else OrderStatus.NEW,
+            filled_qty=Decimal(0),
+            source=parent.source,
+            instrument=parent.instrument,
+            created_at=now,
+            updated_at=now,
+            order_class=parent.order_class,
+            parent_id=None if oco else parent.id,
+            oco_group=group,
+            expires_at=None if held else parent.expires_at,
+        )
+        return o
+
+    legs = []
+    if req.take_profit is not None and not oco:
+        legs.append(leg(OrderType.LIMIT, req.take_profit, None, "tp"))
+    if req.stop_loss is not None:
+        kind = OrderType.STOP_LIMIT if req.stop_loss_limit is not None else OrderType.STOP
+        legs.append(leg(kind, req.stop_loss_limit, req.stop_loss, "sl"))
+    return legs
+
+
+async def _pending_order(session: AsyncSession, account_id: str, order_id: str) -> Order:
+    """A working or held order of this account (else NotFound / OrderNotOpen)."""
     order = await session.get(Order, order_id)
     if order is None or order.account_id != account_id:
         raise NotFound("order not found")
     await session.refresh(order)
-    if not order.status.is_open:
+    if order.status not in PENDING_STATUSES:
         raise OrderNotOpen(f"order is already {order.status.value}")
     return order
 
@@ -376,12 +570,15 @@ async def cancel_order(
     order_id: str,
     now: datetime,
     reason: str = "canceled by user",
-) -> Order:
+) -> tuple[Order, list[Order]]:
+    """Cancel a working or held order. Returns it and any orders the cancel also changed
+    (its OCO partner, or a bracket's held exit legs)."""
     await lock_account(session, account_id)
-    order = await _open_order(session, account_id, order_id)
+    order = await _pending_order(session, account_id, order_id)
     close_order(session, order, OrderStatus.CANCELED, now, reason)
+    changed = await apply_group_rules(session, order, now, filled_now=False)
     await session.commit()
-    return order
+    return order, changed
 
 
 async def replace_order(
@@ -397,18 +594,39 @@ async def replace_order(
 ) -> Order:
     """Modify a working order's quantity and/or prices (FIX cancel/replace)."""
     account = await lock_account(session, account_id)
-    order = await _open_order(session, account_id, order_id)
+    order = await _pending_order(session, account_id, order_id)
+    if order.type is OrderType.TRAILING_STOP and (
+        limit_price is not None or stop_price is not None
+    ):
+        raise ValueError(
+            "a trailing stop's price moves by itself; change its quantity or cancel it"
+        )
     new_qty = qty if qty is not None else order.qty
     new_limit = limit_price if limit_price is not None else order.limit_price
     new_stop = stop_price if stop_price is not None else order.stop_price
     if new_qty <= order.filled_qty:
         raise ValueError(f"new quantity must exceed the filled quantity {order.filled_qty}")
-    if order.type is OrderType.STOP and order.triggered and stop_price is not None:
+    if order.triggered and stop_price is not None:
         raise ValueError("stop already triggered")
     if reason := _validate_terms(
-        order.instrument, order.type, order.tif, new_qty, new_limit, new_stop
+        order.instrument,
+        order.type,
+        order.tif,
+        new_qty,
+        new_limit,
+        new_stop,
+        order.trail_amount,
+        order.trail_percent,
     ):
         raise ValueError(reason)
+    if order.status is OrderStatus.HELD:
+        # A held exit isn't backed by a position yet: only check its prices.
+        if reason := price_guard(order.side, order.type, new_limit, new_stop, quote, cfg):
+            raise ValueError(reason)
+        order.qty, order.limit_price, order.stop_price = new_qty, new_limit, new_stop
+        record_event(session, order, ExecType.REPLACED, now)
+        await session.commit()
+        return order
     reason, reserve = await _risk_check(
         session,
         account,

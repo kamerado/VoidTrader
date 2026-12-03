@@ -1,7 +1,16 @@
 // Order-ticket maths. Validation (lot/tick multiples) is exact, using BigInt on decimal
 // strings; cost estimates are display-only floats. The server re-checks everything.
 
-import type { AssetClass, BrokerConfig, OrderType, SessionState, Side, Snapshot } from "./api";
+import type {
+  AssetClass,
+  BrokerConfig,
+  Order,
+  OrderClass,
+  OrderType,
+  SessionState,
+  Side,
+  Snapshot,
+} from "./api";
 
 const DECIMAL = /^(\d+\.?\d*|\.\d+)$/;
 
@@ -83,6 +92,10 @@ export interface TicketInput {
   /** Market session now (stocks); undefined = treat as open. */
   session?: SessionState;
   extendedHours?: boolean;
+  /** Trailing stops: trail by percent or by a price amount. */
+  trail?: { mode: "pct" | "amt"; value: string };
+  /** Exit legs: take-profit limit and/or stop-loss stop price. */
+  exits?: { tp?: string; sl?: string };
 }
 
 /** SEC + FINRA TAF on US stock sales, each rounded up to the cent (mirrors the server). */
@@ -137,6 +150,7 @@ export function estimate(t: TicketInput): Estimate {
     price = marketable ? touch : limit;
     liquidity = marketable ? "taker" : "maker";
   } else if (t.type === "stop_limit") price = limit;
+  else if (t.type === "trailing_stop") price = trailStart(t);
   if (price === null || !qty)
     return { ...none, price, liquidity: price === null ? null : liquidity };
   const notional = Math.round(price * qty * 100) / 100;
@@ -197,6 +211,15 @@ export function validateTicket(t: TicketInput, lim: Limits): string | null {
     if (!isDecimal(value) || Number(value) <= 0) return `Enter a ${name.toLowerCase()} price.`;
     if (!isMultipleOf(value, lim.tick)) return `${name} price must be a multiple of ${lim.tick}.`;
   }
+  if (t.type === "trailing_stop") {
+    const v = t.trail?.value ?? "";
+    if (!isDecimal(v) || Number(v) <= 0) return "Enter how far the stop should trail.";
+    if (t.trail?.mode === "pct" && Number(v) > 50) return "Trail percent can be at most 50.";
+    if (t.trail?.mode === "amt" && !isMultipleOf(v, lim.tick))
+      return `Trail amount must be a multiple of ${lim.tick}.`;
+  }
+  const exitProblem = validateExits(t, lim.tick);
+  if (exitProblem) return exitProblem;
   // Outside regular hours a stock market order is queued for the open, not checked now.
   if (t.type === "market" && (t.session === undefined || t.session === "regular")) {
     const problem = marketOrderProblem(t.quote, t.cfg);
@@ -248,4 +271,74 @@ export function sessionNote(t: TicketInput): string | null {
     return t.session === "closed" ? "Will start working at 04:00 ET (pre-market)." : null;
   }
   return "Will wait for regular hours (tick Extended hours to trade now).";
+}
+
+
+/** Where a trailing stop would start: bid - trail for a sell, ask + trail for a buy. */
+export function trailStart(t: TicketInput): number | null {
+  const ref = t.side === "sell" ? px(t.quote?.bid) : px(t.quote?.ask);
+  const v = t.trail && isDecimal(t.trail.value) ? Number(t.trail.value) : null;
+  if (ref === null || v === null) return null;
+  const dist = t.trail?.mode === "pct" ? (ref * v) / 100 : v;
+  return t.side === "sell" ? ref - dist : ref + dist;
+}
+
+/** Which kind of linked order the ticket's exits make, or "simple". */
+export function orderClassFor(t: TicketInput): OrderClass {
+  const tp = !!t.exits?.tp;
+  const sl = !!t.exits?.sl;
+  if (!tp && !sl) return "simple";
+  if (t.type === "limit" && t.side === "sell" && sl && !tp) return "oco";
+  if (t.type !== "market" && t.type !== "limit") return "simple";
+  return tp && sl ? "bracket" : "oto";
+}
+
+/** Mirrors the server's bracket/OCO/OTO checks. */
+export function validateExits(t: TicketInput, tick: string): string | null {
+  const cls = orderClassFor(t);
+  if (cls === "simple") return null;
+  for (const [name, v] of [
+    ["Take-profit", t.exits?.tp],
+    ["Stop-loss", t.exits?.sl],
+  ] as const) {
+    if (v === undefined || v === "") continue;
+    if (!isDecimal(v) || Number(v) <= 0) return `${name}: enter a price.`;
+    if (!isMultipleOf(v, tick)) return `${name} price must be a multiple of ${tick}.`;
+  }
+  const tp = t.exits?.tp ? Number(t.exits.tp) : null;
+  const sl = t.exits?.sl ? Number(t.exits.sl) : null;
+  if (cls === "oco") {
+    const take = isDecimal(t.limit) ? Number(t.limit) : null;
+    if (take !== null && sl !== null && sl >= take)
+      return "Stop-loss must be below the limit (take-profit).";
+    return null;
+  }
+  const buy = t.side === "buy";
+  const base =
+    t.type === "limit" && isDecimal(t.limit)
+      ? Number(t.limit)
+      : buy
+        ? px(t.quote?.ask)
+        : px(t.quote?.bid);
+  if (base !== null) {
+    if (tp !== null && (buy ? tp <= base : tp >= base))
+      return `Take-profit must be ${buy ? "above" : "below"} the entry price.`;
+    if (sl !== null && (buy ? sl >= base : sl <= base))
+      return `Stop-loss must be ${buy ? "below" : "above"} the entry price.`;
+  }
+  return null;
+}
+
+/** Shares committed to working sell orders; an OCO pair covers the same shares once. */
+export function committedToSells(orders: Order[], instrumentId: string): number {
+  let total = 0;
+  const groups = new Map<string, number>();
+  for (const o of orders) {
+    if (o.instrument_id !== instrumentId || o.side !== "sell") continue;
+    if (o.status !== "new" && o.status !== "partially_filled") continue; // held legs don't count yet
+    const remaining = Number(o.qty) - Number(o.filled_qty);
+    if (o.oco_group) groups.set(o.oco_group, Math.max(groups.get(o.oco_group) ?? 0, remaining));
+    else total += remaining;
+  }
+  return total + [...groups.values()].reduce((a, b) => a + b, 0);
 }
