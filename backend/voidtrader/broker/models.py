@@ -183,6 +183,8 @@ class Order(TimestampMixin, Base):
     filled_qty: Mapped[Decimal] = mapped_column(DecimalType(), default=Decimal(0))
     avg_fill_price: Mapped[Decimal | None] = mapped_column(DecimalType())
     triggered: Mapped[bool] = mapped_column(Boolean, default=False)  # stop reached
+    #: Stocks only: may also trade in pre-market / after-hours (limit orders only).
+    extended_hours: Mapped[bool] = mapped_column(Boolean, default=False)
     #: Worst-case price used to hold buying power while a buy order works.
     reserve_price: Mapped[Decimal | None] = mapped_column(DecimalType())
     reject_reason: Mapped[str | None] = mapped_column(String(200))

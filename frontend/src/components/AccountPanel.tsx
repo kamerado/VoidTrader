@@ -249,6 +249,11 @@ function OpenOrdersTab({ orders }: { orders: Order[] }) {
             <td>
               {o.type.replace("_", " ")}
               {o.triggered ? " (triggered)" : ""}
+              {o.extended_hours && (
+                <span className="tag ext-tag" title="Extended hours">
+                  EXT
+                </span>
+              )}
             </td>
             <td className="num">
               {formatDecimal(o.filled_qty)} / {formatDecimal(o.qty)}

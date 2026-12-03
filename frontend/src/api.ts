@@ -251,6 +251,7 @@ export interface Order {
   avg_fill_price: string | null;
   status: OrderStatus;
   triggered: boolean;
+  extended_hours: boolean;
   reject_reason: string | null;
   source: string;
   created_at: string | null;
@@ -301,6 +302,22 @@ export interface BrokerConfig {
   max_quote_age: number;
   max_spread_pct: string;
   market_buffer_pct: string;
+  sec_fee_per_million: string;
+  taf_per_share: string;
+  taf_max: string;
+  fill_model: "size_limited" | "full";
+  collar_pct: string;
+}
+
+export type SessionState = "regular" | "pre" | "post" | "closed";
+
+export interface MarketSession {
+  state: SessionState;
+  calendar: "us_equity" | "24/7";
+  next_open: string | null;
+  next_close: string | null;
+  holiday: string | null;
+  early_close: boolean;
 }
 
 export interface OrderRequest {
@@ -314,9 +331,15 @@ export interface OrderRequest {
   stop_price?: string;
   client_order_id?: string;
   source?: "ui" | "api" | "bot";
+  extended_hours?: boolean;
 }
 
 export type EquityRange = "1d" | "1w" | "1m" | "3m" | "all";
+
+export const market = {
+  session: (instrumentId: string, signal?: AbortSignal) =>
+    apiFetch<MarketSession>("/market/session", { params: { instrument_id: instrumentId }, signal }),
+};
 
 export const broker = {
   config: (signal?: AbortSignal) => apiFetch<BrokerConfig>("/broker/config", { signal }),

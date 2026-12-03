@@ -22,6 +22,7 @@ from voidtrader.core.config import Settings, get_settings
 from voidtrader.db import make_engine, make_sessionmaker
 from voidtrader.marketdata.history import HistoryService
 from voidtrader.marketdata.sources import SourceRegistry, build_registry
+from voidtrader.markets import calendar
 
 API_PREFIX = "/api/v1"
 
@@ -34,6 +35,7 @@ def create_app(
 ) -> FastAPI:
     """``redis_factory`` / ``registry_factory`` let tests inject fakes."""
     settings = settings or get_settings()
+    calendar.configure(settings.extra_closure_dates)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

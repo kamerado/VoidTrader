@@ -109,11 +109,11 @@ async def test_limit_order_crud(client):
 
 async def test_rejection_returns_422_with_reason(client):
     acct = await new_account(client)
-    aapl = await find(client, "AAPL")
-    await set_quote(client, aapl, "341.08", "370.18")  # IEX after the close
+    btc = await find(client, "BTC-USD")  # crypto: always "in session"
+    await set_quote(client, btc, "341.08", "370.18")  # absurdly wide spread
     r = await client.post(
         "/api/v1/orders",
-        json={"account_id": acct["id"], "instrument_id": aapl["id"], "side": "buy", "qty": "1"},
+        json={"account_id": acct["id"], "instrument_id": btc["id"], "side": "buy", "qty": "1"},
     )
     assert r.status_code == 422
     assert "spread is 8.2%" in r.json()["detail"]
@@ -241,3 +241,44 @@ async def test_equity_history_day_pnl_and_snapshots(client):
 async def test_broker_config(client):
     cfg = (await client.get("/api/v1/broker/config")).json()
     assert cfg["crypto_taker_bps"] == "60" and cfg["max_spread_pct"] == "5"
+
+
+async def test_market_session_endpoint(client):
+    from datetime import UTC, datetime
+
+    from voidtrader.core.clock import SimClock
+
+    aapl, btc = await find(client, "AAPL"), await find(client, "BTC-USD")
+    client.app.state.clock = SimClock(datetime(2026, 11, 26, 15, tzinfo=UTC))  # Thanksgiving
+    r = (await client.get("/api/v1/market/session", params={"instrument_id": aapl["id"]})).json()
+    assert r["state"] == "closed" and r["holiday"] == "Thanksgiving Day"
+    assert r["next_open"].startswith("2026-11-27T09:30:00") and r["early_close"] is True
+    r = (await client.get("/api/v1/market/session", params={"instrument_id": btc["id"]})).json()
+    assert r == {
+        "state": "regular",
+        "calendar": "24/7",
+        "next_open": None,
+        "next_close": None,
+        "holiday": None,
+        "early_close": False,
+    }
+
+
+async def test_extended_hours_flag_round_trips(client):
+    acct = await new_account(client)
+    aapl = await find(client, "AAPL")
+    r = await client.post(
+        "/api/v1/orders",
+        json={
+            "account_id": acct["id"],
+            "instrument_id": aapl["id"],
+            "side": "buy",
+            "type": "limit",
+            "qty": "1",
+            "limit_price": "100",
+            "extended_hours": True,
+        },
+    )
+    assert r.status_code == 201 and r.json()["extended_hours"] is True
+    cfg = (await client.get("/api/v1/broker/config")).json()
+    assert cfg["fill_model"] == "size_limited" and cfg["taf_per_share"] == "0.000166"

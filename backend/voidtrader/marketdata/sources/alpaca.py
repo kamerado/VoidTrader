@@ -55,6 +55,19 @@ def _dec(value: Any) -> Decimal:
     return to_decimal(value if isinstance(value, Decimal | int | str) else str(value))
 
 
+def _quote(symbol: str, ts: str, bp: Any, bs: Any, ap: Any, size_a: Any) -> Quote:
+    """A zero price means "no quote on that side" (e.g. no sellers on IEX after hours)."""
+    bid, ask = _dec(bp), _dec(ap)
+    return Quote(
+        symbol,
+        parse_ts(ts),
+        bid=bid if bid > 0 else None,
+        bid_size=_dec(bs) if bid > 0 else None,
+        ask=ask if ask > 0 else None,
+        ask_size=_dec(size_a) if ask > 0 else None,
+    )
+
+
 def parse_item(item: dict[str, Any]) -> list[MarketEvent]:
     kind = item.get("T")
     if kind == "t":
@@ -68,16 +81,7 @@ def parse_item(item: dict[str, Any]) -> list[MarketEvent]:
             )
         ]
     if kind == "q":
-        return [
-            Quote(
-                item["S"],
-                parse_ts(item["t"]),
-                bid=_dec(item["bp"]),
-                bid_size=_dec(item["bs"]),
-                ask=_dec(item["ap"]),
-                ask_size=_dec(item["as"]),
-            )
-        ]
+        return [_quote(item["S"], item["t"], item["bp"], item["bs"], item["ap"], item["as"])]
     if kind == "error":
         code = int(item.get("code", 0))
         msg = f"alpaca error {code}: {item.get('msg')}"
@@ -151,16 +155,7 @@ def parse_snapshots(data: dict[str, Any]) -> list[MarketEvent]:
         if not snap:
             continue
         if q := snap.get("latestQuote"):
-            events.append(
-                Quote(
-                    symbol,
-                    parse_ts(q["t"]),
-                    bid=_dec(q["bp"]),
-                    bid_size=_dec(q["bs"]),
-                    ask=_dec(q["ap"]),
-                    ask_size=_dec(q["as"]),
-                )
-            )
+            events.append(_quote(symbol, q["t"], q["bp"], q["bs"], q["ap"], q["as"]))
         if t := snap.get("latestTrade"):
             events.append(
                 Trade(

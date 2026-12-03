@@ -28,9 +28,10 @@ from voidtrader.broker.models import (
     Side,
     TimeInForce,
 )
-from voidtrader.broker.sessions import day_order_expiry
+from voidtrader.broker.sessions import day_order_expiry, session_state, uses_calendar
 from voidtrader.core.ids import new_id
 from voidtrader.core.money import is_multiple_of
+from voidtrader.markets.calendar import SessionState
 from voidtrader.refdata.models import Instrument, InstrumentStatus
 
 
@@ -60,6 +61,7 @@ class OrderRequest:
     stop_price: Decimal | None = None
     client_order_id: str | None = None
     source: str = "api"
+    extended_hours: bool = False
 
 
 # --------------------------------------------------------------------------- validation
@@ -170,6 +172,45 @@ async def reserved_qty(
     return sum((o.remaining_qty for o in rows if o.id != exclude_order_id), Decimal(0))
 
 
+def price_guard(
+    side: Side,
+    type_: OrderType,
+    limit: Decimal | None,
+    stop: Decimal | None,
+    quote: QuoteView | None,
+    cfg: BrokerConfig,
+) -> str | None:
+    """Fat-finger and wrong-side checks against the current quote (skipped without one)."""
+    if quote is None or quote.bid is None or quote.ask is None:
+        return None
+    collar = cfg.collar_pct / 100
+    if limit is not None:
+        if side is Side.BUY and limit > quote.ask * (1 + collar):
+            pct = (limit / quote.ask - 1) * 100
+            return (
+                f"limit {limit} is {pct:.0f}% above the ask ({quote.ask}) — probably a typo; "
+                f"limits more than {cfg.collar_pct}% through the market are refused"
+            )
+        if side is Side.SELL and limit < quote.bid * (1 - collar):
+            pct = (1 - limit / quote.bid) * 100
+            return (
+                f"limit {limit} is {pct:.0f}% below the bid ({quote.bid}) — probably a typo; "
+                f"limits more than {cfg.collar_pct}% through the market are refused"
+            )
+    if stop is not None and type_ in (OrderType.STOP, OrderType.STOP_LIMIT):
+        if side is Side.BUY and stop <= quote.ask:
+            return (
+                f"a buy stop must be above the ask ({quote.ask}); at {stop} it would trigger "
+                "immediately — use a market or limit order"
+            )
+        if side is Side.SELL and stop >= quote.bid:
+            return (
+                f"a sell stop must be below the bid ({quote.bid}); at {stop} it would trigger "
+                "immediately — use a market or limit order"
+            )
+    return None
+
+
 async def _risk_check(
     session: AsyncSession,
     account: Account,
@@ -185,12 +226,21 @@ async def _risk_check(
     exclude_order_id: str | None = None,
 ) -> tuple[str | None, Decimal | None]:
     """Returns (reject reason or None, reserve price)."""
-    if type_ is OrderType.MARKET:
+    # Stock market orders placed outside regular hours wait for the open (like real
+    # brokers); the stale/wide quote checks then happen at fill time instead.
+    queued = type_ is OrderType.MARKET and session_state(inst.asset_class, now) is not (
+        SessionState.REGULAR
+    )
+    if type_ is OrderType.MARKET and not queued:
         if quote is None:
             return f"no live market data for {inst.symbol}", None
         if problem := quote.problem_for_market_order(now, cfg):
             return problem, None
+    if reason := price_guard(side, type_, limit, stop, quote, cfg):
+        return reason, None
     price = reserve_price(side, type_, limit, stop, quote, cfg)
+    if queued and price is None and quote is not None and quote.last is not None:
+        price = quote.last * (1 + cfg.market_buffer_pct / 100)
     if side is Side.BUY:
         if price is None:
             return f"no price available for {inst.symbol} to check buying power", None
@@ -258,6 +308,8 @@ async def place_order(
         filled_qty=Decimal(0),
         source=req.source,
         instrument=inst,
+        created_at=now,
+        updated_at=now,
     )
     reason = None
     if inst.status is not InstrumentStatus.ACTIVE:
@@ -269,6 +321,14 @@ async def place_order(
         )
     else:
         reason = _validate_terms(inst, req.type, req.tif, req.qty, req.limit_price, req.stop_price)
+    # Extended hours only exist for stocks (crypto trades around the clock): ignore otherwise.
+    order.extended_hours = req.extended_hours and uses_calendar(inst.asset_class)
+    if (
+        reason is None
+        and order.extended_hours
+        and (req.type is not OrderType.LIMIT or req.tif not in (TimeInForce.DAY, TimeInForce.GTC))
+    ):
+        reason = "extended-hours orders must be limit orders with DAY or GTC time in force"
     if reason is None:
         reason, order.reserve_price = await _risk_check(
             session,
@@ -292,7 +352,9 @@ async def place_order(
         await session.commit()
         raise OrderRejected(order)
     if req.tif is TimeInForce.DAY:
-        order.expires_at = day_order_expiry(inst.asset_class, inst.exchange.timezone, now)
+        order.expires_at = day_order_expiry(
+            inst.asset_class, inst.exchange.timezone, now, order.extended_hours
+        )
     record_event(session, order, ExecType.NEW, now)
     await session.commit()
     return order, True

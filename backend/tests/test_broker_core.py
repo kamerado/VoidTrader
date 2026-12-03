@@ -100,11 +100,11 @@ async def test_phase2_done_when_scenario(s, acct):
     await fill_now(s, acct, o4, "210")
 
     bal = await assert_ledger_balanced(s, acct.id)
-    assert cash_of(bal) == D("100139.40")
+    assert cash_of(bal) == D("100139.39")  # 1 cent FINRA TAF on the stock sale
     assert bal.get(LedgerAccount.SECURITIES, D(0)) == 0  # flat: nothing held at cost
-    assert -bal[LedgerAccount.REALIZED_PNL] == D("139.40")
+    assert -bal[LedgerAccount.REALIZED_PNL] == D("139.39")
     v = await acct_svc.value_account(s, acct, {}, CFG)
-    assert v.positions == [] and v.total_pnl == D("139.40") == v.realized_pnl
+    assert v.positions == [] and v.total_pnl == D("139.39") == v.realized_pnl
     assert (await s.execute(select(PositionLot))).scalars().all() == []
 
 

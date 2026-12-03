@@ -233,3 +233,21 @@ def test_registry_without_alpaca_keys():
         alpaca_secret_key=SecretStr("s"),
     )
     assert build_registry(s2).for_exchange("XNAS").name == "alpaca"
+
+
+def test_alpaca_zero_price_means_no_quote_on_that_side():
+    raw = json.dumps(
+        [
+            {
+                "T": "q",
+                "S": "AAPL",
+                "bp": 331.62,
+                "bs": 1,
+                "ap": 0,
+                "as": 0,
+                "t": "2026-12-03T23:00:00Z",
+            }
+        ]
+    )
+    (quote,) = parse_stream_message(raw)
+    assert quote.bid == D("331.62") and quote.ask is None and quote.ask_size is None

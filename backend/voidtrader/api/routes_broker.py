@@ -149,6 +149,11 @@ class BrokerConfigOut(BaseModel):
     max_quote_age: float
     max_spread_pct: DecimalStr
     market_buffer_pct: DecimalStr
+    sec_fee_per_million: DecimalStr
+    taf_per_share: DecimalStr
+    taf_max: DecimalStr
+    fill_model: str
+    collar_pct: DecimalStr
 
 
 class PositionOut(BaseModel):
@@ -179,6 +184,10 @@ class OrderIn(BaseModel):
         description="Your id; retries with it are idempotent",
     )
     source: Literal["ui", "api", "bot"] = "api"
+    extended_hours: bool = Field(
+        default=False,
+        description="Stocks: also trade 04:00-09:30 and 16:00-20:00 ET (limit orders only)",
+    )
 
 
 class ReplaceIn(BaseModel):
@@ -203,6 +212,7 @@ class OrderOut(BaseModel):
     avg_fill_price: str | None
     status: str
     triggered: bool
+    extended_hours: bool
     reject_reason: str | None
     source: str
     created_at: str | None
@@ -376,6 +386,11 @@ async def broker_config(request: Request) -> BrokerConfigOut:
         max_quote_age=cfg.max_quote_age,
         max_spread_pct=cfg.max_spread_pct,
         market_buffer_pct=cfg.market_buffer_pct,
+        sec_fee_per_million=cfg.fees.sec_fee_per_million,
+        taf_per_share=cfg.fees.taf_per_share,
+        taf_max=cfg.fees.taf_max,
+        fill_model=cfg.fill_model,
+        collar_pct=cfg.collar_pct,
     )
 
 
@@ -499,6 +514,7 @@ async def place_order(
         stop_price=body.stop_price,
         client_order_id=body.client_order_id,
         source=body.source,
+        extended_hours=body.extended_hours,
     )
     try:
         order, created = await oms.place_order(

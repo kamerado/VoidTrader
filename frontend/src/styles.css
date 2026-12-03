@@ -381,3 +381,15 @@ kbd {
   .trade-main .chart-area { height: auto; min-height: 0; }
   .topbar .btn-ghost { white-space: nowrap; }
 }
+
+/* Phase 4a: market status, extended hours */
+.market-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+.market-status .dot { width: 7px; height: 7px; }
+.market-status.tone-ok .dot { background: var(--up); }
+.market-status.tone-warn .dot { background: var(--warn); }
+.market-status.tone-off .dot { background: var(--muted); }
+.ticket > .market-status { justify-content: center; }
+.check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); cursor: pointer; }
+.check.disabled { color: var(--muted); cursor: default; }
+.ticket-note { margin: 0; font-size: 12px; color: var(--accent); }
+.ext-tag { margin-left: 6px; color: var(--warn); }

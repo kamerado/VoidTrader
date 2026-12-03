@@ -29,6 +29,10 @@ class MarketState:
     trade_price: Decimal | None = None
     #: When the bid/ask was quoted (used by callers for staleness checks, not by evaluate).
     quote_ts: datetime | None = None
+    #: Displayed size at the bid/ask and size of the triggering trade (None = unknown).
+    bid_size: Decimal | None = None
+    ask_size: Decimal | None = None
+    trade_size: Decimal | None = None
 
 
 class Action(StrEnum):
@@ -42,6 +46,8 @@ class Decision:
     action: Action
     price: Decimal | None = None
     liquidity: Liquidity | None = None
+    #: What made it fillable: the opposite "quote" reaching the price, or a "trade" through it.
+    source: str | None = None
 
 
 NO_ACTION = Decision(Action.NONE)
@@ -70,19 +76,19 @@ def _market(side: Side, m: MarketState) -> Decision:
     price = m.ask if side is Side.BUY else m.bid
     if price is None or price <= 0:
         return NO_ACTION
-    return Decision(Action.FILL, price, Liquidity.TAKER)
+    return Decision(Action.FILL, price, Liquidity.TAKER, "quote")
 
 
 def _limit(side: Side, limit: Decimal, m: MarketState, resting: bool) -> Decision:
     if side is Side.BUY:
         if m.ask is not None and m.ask <= limit:
             return (
-                Decision(Action.FILL, limit, Liquidity.MAKER)
+                Decision(Action.FILL, limit, Liquidity.MAKER, "quote")
                 if resting
-                else Decision(Action.FILL, m.ask, Liquidity.TAKER)
+                else Decision(Action.FILL, m.ask, Liquidity.TAKER, "quote")
             )
         if resting and m.trade_price is not None and m.trade_price < limit:
-            return Decision(Action.FILL, limit, Liquidity.MAKER)
+            return Decision(Action.FILL, limit, Liquidity.MAKER, "trade")
         return NO_ACTION
     if m.bid is not None and m.bid >= limit:
         return (
@@ -91,7 +97,7 @@ def _limit(side: Side, limit: Decimal, m: MarketState, resting: bool) -> Decisio
             else Decision(Action.FILL, m.bid, Liquidity.TAKER)
         )
     if resting and m.trade_price is not None and m.trade_price > limit:
-        return Decision(Action.FILL, limit, Liquidity.MAKER)
+        return Decision(Action.FILL, limit, Liquidity.MAKER, "trade")
     return NO_ACTION
 
 
@@ -108,3 +114,11 @@ def evaluate(order: OrderTerms, m: MarketState, resting: bool) -> Decision:
         return _market(order.side, m)
     assert order.limit_price is not None
     return _limit(order.side, order.limit_price, m, resting)
+
+
+def available_size(order: OrderTerms, decision: Decision, m: MarketState) -> Decimal | None:
+    """Liquidity this fill can take: the displayed size at the touch for quote fills, or the
+    size of the print for trade-through fills. None when the feed gave no size."""
+    if decision.source == "trade":
+        return m.trade_size
+    return m.ask_size if order.side is Side.BUY else m.bid_size

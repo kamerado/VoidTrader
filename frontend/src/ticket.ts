@@ -1,9 +1,15 @@
 // Order-ticket maths. Validation (lot/tick multiples) is exact, using BigInt on decimal
 // strings; cost estimates are display-only floats. The server re-checks everything.
 
-import type { AssetClass, BrokerConfig, OrderType, Side, Snapshot } from "./api";
+import type { AssetClass, BrokerConfig, OrderType, SessionState, Side, Snapshot } from "./api";
 
 const DECIMAL = /^(\d+\.?\d*|\.\d+)$/;
+
+/** A positive price, or null ("0" from a feed means no quote on that side). */
+export function px(s: string | null | undefined): number | null {
+  const n = s ? Number(s) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
 
 export function isDecimal(s: string): boolean {
   return DECIMAL.test(s.trim());
@@ -74,6 +80,24 @@ export interface TicketInput {
   quote: Snapshot | undefined;
   cfg: BrokerConfig | undefined;
   assetClass: AssetClass;
+  /** Market session now (stocks); undefined = treat as open. */
+  session?: SessionState;
+  extendedHours?: boolean;
+}
+
+/** SEC + FINRA TAF on US stock sales, each rounded up to the cent (mirrors the server). */
+export function regulatoryFees(
+  assetClass: AssetClass,
+  side: Side,
+  notional: number,
+  qty: number,
+  cfg: BrokerConfig | undefined,
+): number {
+  if (!cfg || assetClass === "crypto" || side === "buy") return 0;
+  const up = (n: number) => (n > 0 ? Math.ceil(n * 100 - 1e-9) / 100 : 0);
+  const sec = up((notional * Number(cfg.sec_fee_per_million ?? 0)) / 1_000_000);
+  const taf = up(Math.min(qty * Number(cfg.taf_per_share ?? 0), Number(cfg.taf_max ?? 0)));
+  return sec + taf;
 }
 
 export function feeFor(
@@ -99,8 +123,8 @@ export function feeFor(
 export function estimate(t: TicketInput): Estimate {
   const none: Estimate = { price: null, notional: null, fee: null, total: null, liquidity: null };
   const qty = isDecimal(t.qty) ? Number(t.qty) : 0;
-  const bid = t.quote?.bid ? Number(t.quote.bid) : null;
-  const ask = t.quote?.ask ? Number(t.quote.ask) : null;
+  const bid = px(t.quote?.bid);
+  const ask = px(t.quote?.ask);
   const touch = t.side === "buy" ? ask : bid;
   const limit = isDecimal(t.limit) ? Number(t.limit) : null;
   const stop = isDecimal(t.stop) ? Number(t.stop) : null;
@@ -116,7 +140,9 @@ export function estimate(t: TicketInput): Estimate {
   if (price === null || !qty)
     return { ...none, price, liquidity: price === null ? null : liquidity };
   const notional = Math.round(price * qty * 100) / 100;
-  const fee = feeFor(t.assetClass, notional, qty, liquidity, t.cfg);
+  const fee =
+    feeFor(t.assetClass, notional, qty, liquidity, t.cfg) +
+    regulatoryFees(t.assetClass, t.side, notional, qty, t.cfg);
   return {
     price,
     notional,
@@ -132,14 +158,14 @@ export function marketOrderProblem(
   cfg: BrokerConfig | undefined,
   now = Date.now(),
 ): string | null {
-  if (!quote?.bid || !quote.ask) return "No two-sided quote — use a limit order.";
+  const bid = px(quote?.bid);
+  const ask = px(quote?.ask);
+  if (!quote || bid === null || ask === null) return "No two-sided quote — use a limit order.";
   if (cfg && quote.quote_ts) {
     const age = (now - Date.parse(quote.quote_ts)) / 1000;
     if (age > cfg.max_quote_age)
       return `Quote is ${Math.round(age / 60)} min old — the market may be closed. Use a limit order.`;
   }
-  const bid = Number(quote.bid);
-  const ask = Number(quote.ask);
   const spread = ((ask - bid) / ((ask + bid) / 2)) * 100;
   if (cfg && spread > Number(cfg.max_spread_pct))
     return `Spread is ${spread.toFixed(1)}% — a market order would fill badly. Use a limit order.`;
@@ -171,10 +197,13 @@ export function validateTicket(t: TicketInput, lim: Limits): string | null {
     if (!isDecimal(value) || Number(value) <= 0) return `Enter a ${name.toLowerCase()} price.`;
     if (!isMultipleOf(value, lim.tick)) return `${name} price must be a multiple of ${lim.tick}.`;
   }
-  if (t.type === "market") {
+  // Outside regular hours a stock market order is queued for the open, not checked now.
+  if (t.type === "market" && (t.session === undefined || t.session === "regular")) {
     const problem = marketOrderProblem(t.quote, t.cfg);
     if (problem) return problem;
   }
+  const guard = priceGuard(t);
+  if (guard) return guard;
   if (t.side === "sell" && lim.available !== null && Number(t.qty) > Number(lim.available))
     return `You can sell at most ${lim.available} (cash accounts can't short).`;
   if (t.side === "buy" && lim.buyingPower !== null) {
@@ -182,4 +211,41 @@ export function validateTicket(t: TicketInput, lim: Limits): string | null {
     if (est.total !== null && est.total > lim.buyingPower) return "Not enough buying power.";
   }
   return null;
+}
+
+/** Fat-finger / wrong-side checks (mirror the server's price_guard). */
+export function priceGuard(t: TicketInput): string | null {
+  const bid = px(t.quote?.bid);
+  const ask = px(t.quote?.ask);
+  if (bid === null || ask === null || !t.cfg) return null;
+  const collar = Number(t.cfg.collar_pct ?? 10) / 100;
+  const limit = isDecimal(t.limit) ? Number(t.limit) : null;
+  const stop = isDecimal(t.stop) ? Number(t.stop) : null;
+  if ((t.type === "limit" || t.type === "stop_limit") && limit !== null) {
+    if (t.side === "buy" && limit > ask * (1 + collar))
+      return `Limit is ${((limit / ask - 1) * 100).toFixed(0)}% above the ask — probably a typo.`;
+    if (t.side === "sell" && limit < bid * (1 - collar))
+      return `Limit is ${((1 - limit / bid) * 100).toFixed(0)}% below the bid — probably a typo.`;
+  }
+  if ((t.type === "stop" || t.type === "stop_limit") && stop !== null) {
+    if (t.side === "buy" && stop <= ask)
+      return "A buy stop must be above the ask (it would trigger immediately).";
+    if (t.side === "sell" && stop >= bid)
+      return "A sell stop must be below the bid (it would trigger immediately).";
+  }
+  return null;
+}
+
+/** What will happen to the order given the market session (stocks), or null if it can
+ *  trade right away. */
+export function sessionNote(t: TicketInput): string | null {
+  if (!t.session || t.session === "regular") return null;
+  if (t.type === "market")
+    return t.session === "closed"
+      ? "Market is closed — this order will wait and fill at the open."
+      : "Regular trading is closed — this order will wait and fill at the next open.";
+  if (t.type === "limit" && t.extendedHours) {
+    return t.session === "closed" ? "Will start working at 04:00 ET (pre-market)." : null;
+  }
+  return "Will wait for regular hours (tick Extended hours to trade now).";
 }

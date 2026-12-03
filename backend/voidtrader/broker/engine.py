@@ -16,6 +16,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
+from decimal import ROUND_FLOOR, Decimal
 from typing import Literal
 
 from redis.asyncio import Redis
@@ -30,7 +31,14 @@ from voidtrader.broker.execution import (
     lock_account,
     record_event,
 )
-from voidtrader.broker.matching import Action, MarketState, OrderTerms, evaluate
+from voidtrader.broker.matching import (
+    Action,
+    Decision,
+    MarketState,
+    OrderTerms,
+    available_size,
+    evaluate,
+)
 from voidtrader.broker.models import (
     OPEN_STATUSES,
     Account,
@@ -42,8 +50,11 @@ from voidtrader.broker.models import (
     TimeInForce,
 )
 from voidtrader.broker.notify import BROKER_CONTROL, publish_order
+from voidtrader.broker.sessions import can_trade_now, uses_calendar
 from voidtrader.core.clock import Clock
 from voidtrader.marketdata.types import L1Snapshot, MarketEvent, Trade
+from voidtrader.markets.calendar import session_at
+from voidtrader.refdata.models import AssetClass
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +71,15 @@ class WorkingOrder:
     created_at: datetime
     expires_at: datetime | None
     resting: bool
+    asset_class: AssetClass = AssetClass.CRYPTO
+    extended_hours: bool = False
+    lot_size: Decimal = Decimal("0.00000001")
+    #: Size already taken from the current quote (so one displayed size isn't used twice).
+    quote_mark: datetime | None = None
+    quote_used: Decimal = Decimal(0)
+
+    def can_trade(self, now: datetime) -> bool:
+        return can_trade_now(self.asset_class, self.terms.type, self.extended_hours, now)
 
     @property
     def market_like(self) -> bool:
@@ -79,12 +99,23 @@ def _working(o: Order, resting: bool) -> WorkingOrder:
         o.created_at,
         o.expires_at,
         resting,
+        o.instrument.asset_class,
+        o.extended_hours,
+        o.instrument.lot_size,
     )
 
 
 def market_state(snap: L1Snapshot, event: MarketEvent | None = None) -> MarketState:
-    trade = event.price if isinstance(event, Trade) and not event.snapshot else None
-    return MarketState(snap.bid, snap.ask, trade, snap.quote_ts)
+    is_trade = isinstance(event, Trade) and not event.snapshot
+    return MarketState(
+        snap.bid,
+        snap.ask,
+        event.price if is_trade else None,  # type: ignore[union-attr]
+        snap.quote_ts,
+        snap.bid_size,
+        snap.ask_size,
+        event.size if is_trade else None,  # type: ignore[union-attr]
+    )
 
 
 class SimExchange:
@@ -147,8 +178,9 @@ class SimExchange:
         if not orders:
             return
         m = market_state(snap, event)
+        now = self.clock.now()
         for wo in list(orders.values()):
-            if wo.id in self.busy:
+            if wo.id in self.busy or not wo.can_trade(now):
                 continue
             if evaluate(wo.terms, m, wo.resting).action is not Action.NONE:
                 self._submit("tick", wo.id, m)
@@ -193,19 +225,35 @@ class SimExchange:
                     snap = self.snapshot_for(order.instrument_id)
                     m = market_state(snap) if snap is not None else None
                 wo = self.by_id[order_id]
-                fill = await self._try_fill(s, account, order, wo, m, now)
-                if (
-                    order.status.is_open
-                    and kind == "arrive"
-                    and order.tif in (TimeInForce.IOC, TimeInForce.FOK)
-                ):
-                    close_order(
+                immediate = order.tif in (TimeInForce.IOC, TimeInForce.FOK)
+                if not wo.can_trade(now):
+                    # Outside its session: it waits in the book (IOC/FOK can't wait).
+                    if kind == "arrive" and immediate:
+                        close_order(
+                            s,
+                            order,
+                            OrderStatus.CANCELED,
+                            now,
+                            f"market is closed; {order.tif.value.upper()} can't wait",
+                        )
+                else:
+                    fill = await self._try_fill(
                         s,
+                        account,
                         order,
-                        OrderStatus.CANCELED,
+                        wo,
+                        m,
                         now,
-                        f"{order.tif.value.upper()} order was not marketable",
+                        fok=kind == "arrive" and order.tif is TimeInForce.FOK,
                     )
+                    if order.status.is_open and kind == "arrive" and immediate:
+                        tif = order.tif.value.upper()
+                        reason = (
+                            f"{tif}: only part could fill immediately; the rest was canceled"
+                            if fill is not None
+                            else f"{tif} order was not marketable"
+                        )
+                        close_order(s, order, OrderStatus.CANCELED, now, reason)
             await s.commit()
             if not order.status.is_open:
                 self._drop(order_id)
@@ -219,6 +267,7 @@ class SimExchange:
         wo: WorkingOrder,
         m: MarketState | None,
         now: datetime,
+        fok: bool = False,
     ) -> Fill | None:
         for _ in range(2):  # a stop may trigger and then fill on the same tick
             if m is None:
@@ -236,19 +285,58 @@ class SimExchange:
                 if wo.market_like and (problem := self._market_problem(m, now)):
                     log.info("holding market order %s: %s", order.id, problem)
                     return None
+                # Fills taken from the quote need a live quote: a stale one (feed quiet,
+                # exchange closed) means nobody is actually there to trade with.
+                if decision.source == "quote" and self._quote_stale(m, now):
+                    wo.resting = True  # a held limit rests at its price, as in a real book
+                    return None
                 assert decision.price is not None and decision.liquidity is not None
+                qty = self._fill_qty(order, wo, decision, m)
+                if qty <= 0:
+                    return None  # nothing left at this price on this quote
+                if fok and qty < order.remaining_qty:
+                    close_order(
+                        s,
+                        order,
+                        OrderStatus.CANCELED,
+                        now,
+                        f"FOK: only {qty} available at the touch",
+                    )
+                    return None
                 try:
                     fill = await apply_fill(
-                        s, account, order, decision.price, decision.liquidity, now, self.cfg
+                        s, account, order, decision.price, decision.liquidity, now, self.cfg, qty
                     )
                 except FillRefused as exc:
                     close_order(s, order, OrderStatus.CANCELED, now, str(exc))
                     return None
+                if decision.source == "quote":
+                    if wo.quote_mark != m.quote_ts:
+                        wo.quote_mark, wo.quote_used = m.quote_ts, Decimal(0)
+                    wo.quote_used += qty
                 self.fills += 1
+                wo.resting = True  # any remainder of a limit now rests at its price
                 return fill
             break
         wo.resting = True  # it had its chance at arrival; from now on it rests in the book
         return None
+
+    def _quote_stale(self, m: MarketState, now: datetime) -> bool:
+        return m.quote_ts is None or (now - m.quote_ts).total_seconds() > self.cfg.max_quote_age
+
+    def _fill_qty(self, order: Order, wo: WorkingOrder, d: Decision, m: MarketState) -> Decimal:
+        """How much fills now: everything ("full" model), or no more than the displayed
+        size / print size, rounded down to the lot size ("size_limited")."""
+        remaining = order.remaining_qty
+        if self.cfg.fill_model == "full":
+            return remaining
+        size = available_size(wo.terms, d, m)
+        if size is None:
+            return remaining  # feed gave no size: assume it's there
+        if d.source == "quote" and wo.quote_mark == m.quote_ts:
+            size -= wo.quote_used
+        qty = min(remaining, size)
+        return (qty / wo.lot_size).to_integral_value(ROUND_FLOOR) * wo.lot_size
 
     # ------------------------------------------------------------------ loops
 
@@ -269,11 +357,13 @@ class SimExchange:
                 continue
             if wo.expires_at is not None and now >= wo.expires_at:
                 self._submit("expire", wo.id)
-            elif (
-                wo.terms.type is OrderType.MARKET
-                and (now - wo.created_at).total_seconds() > self.cfg.market_timeout
-            ):
-                self._submit("timeout", wo.id)
+            elif wo.terms.type is OrderType.MARKET and wo.can_trade(now):
+                # Count from when it could first trade (a queued order waits for the open).
+                started = wo.created_at
+                if uses_calendar(wo.asset_class) and (day := session_at(now).day) is not None:
+                    started = max(started, day.open.astimezone(now.tzinfo))
+                if (now - started).total_seconds() > self.cfg.market_timeout:
+                    self._submit("timeout", wo.id)
 
     async def _timer_loop(self) -> None:
         while True:

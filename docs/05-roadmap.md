@@ -77,15 +77,36 @@ position from the panel → realized P&L; Portfolio page and account switching.
 *Not yet / follow-ups:* extended-hours shading for stocks (needs the Phase 4 calendar); bracket/OCO orders from the
 ticket (Phase 4 order types); keyboard-driven order entry beyond B/S.
 
-## Phase 4: Realism pack
-- US equity **sessions & calendar**: pre/regular/after-hours, holidays, early closes, `extended_hours` flag, DAY expiry
-- **Margin account**: Reg-T buying power, maintenance margin, margin calls/liquidation, margin interest
-- **Short selling**: shortable/HTB flags, borrow fees, dividend liability. Configurable **PDT** rule set
-- **Advanced orders**: trailing stop, bracket, OCO, OTO, MOC/LOC, fractional shares, notional orders
-- **Corporate actions**: splits, cash dividends, symbol changes, delistings (daily job)
-- Configurable **fill/slippage/latency/partial-fill models**, regulatory fees (SEC/TAF)
-- Halts (if provider exposes them), price collars, fat-finger checks
-- Optional upgrade: paid **SIP/NBBO** stock data adapter (Alpaca paid or Polygon/Massive)
+## Phase 4: Realism pack (in four parts)
+
+### 4a: Market hours & fill realism ✅ (done 2026-12-03)
+- **US market calendar** computed for any year (NYSE Rule 7.2 holidays incl. observed days and Good Friday;
+  13:00 early closes; `VT_MARKET_EXTRA_CLOSURES` for unscheduled closures). Sessions: pre 04:00, regular 09:30-16:00,
+  after-hours until 20:00 ET. Matches the published 2025-2027 calendars (tests)
+- **Session-aware orders**: stock orders only execute in regular hours unless they're limit orders flagged
+  `extended_hours`; market orders placed while closed are **queued for the open** (like real brokers); IOC/FOK while
+  closed are canceled; DAY orders expire at the regular close (or 20:00 for extended-hours orders), skipping holidays
+- **Size-limited fills** (`VT_BROKER_FILL_MODEL=size_limited`, default): a fill takes no more than the displayed size
+  at the bid/ask, or the size of the trade that crossed a resting limit, rounded down to the lot size — large orders
+  fill in pieces; FOK needs the whole size, IOC takes what's there. The same displayed size is never used twice.
+- **Quote-based fills require a live quote** (no filling against a stale after-hours quote); zero prices from the feed
+  mean "no quote on that side"
+- **Regulatory fees** on stock sales (SEC Section 31 + FINRA TAF, configurable — verify current rates)
+- **Price guards**: limits more than 10% through the market and stops on the wrong side of the market are refused
+- UI: market-status badge (chart + ticket), Extended-hours option in the ticket, explanations when an order will
+  wait, pre/after-hours candle shading on intraday stock charts, EXT tag on orders
+
+*Not covered:* trading halts / LULD (needs Alpaca's status channel); early-close days aren't shaded differently.
+
+### 4b: Advanced orders — next
+Trailing stop, bracket (entry + take-profit + stop-loss), OCO, OTO, MOC/LOC, notional/fractional stock orders.
+
+### 4c: Margin & short selling
+Reg-T margin account (2x/4x), maintenance margin, margin calls & liquidation, margin interest; short selling with
+shortable/HTB flags, borrow fees and dividend liability; configurable PDT rule set.
+
+### 4d: Corporate actions
+Splits, cash dividends, symbol changes, delistings applied to positions, orders and history (daily job).
 
 **Done when:** a margin account behaves the way IBKR/Schwab paper accounts do on the cases we document
 in tests (short, margin call, split, dividend, DAY order expiry at close).

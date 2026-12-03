@@ -4,88 +4,14 @@ import json
 from datetime import timedelta
 from decimal import Decimal
 
-import fakeredis
-import pytest
-
-from tests.broker_helpers import CFG, T0, assert_ledger_balanced, instrument, quote
-from voidtrader.broker import accounts as acct_svc
+from tests.broker_helpers import CFG, assert_ledger_balanced, quote
 from voidtrader.broker import oms
 from voidtrader.broker.engine import SimExchange
-from voidtrader.broker.models import Liquidity, Order, OrderStatus, OrderType, Side, TimeInForce
+from voidtrader.broker.models import Liquidity, OrderStatus, OrderType, Side, TimeInForce
 from voidtrader.broker.notify import account_channel
-from voidtrader.core.clock import SimClock
-from voidtrader.db import make_engine, make_sessionmaker
-from voidtrader.marketdata.types import L1Snapshot, Quote, Trade
-from voidtrader.models import Base
-from voidtrader.refdata.seed import seed
+from voidtrader.marketdata.types import Quote, Trade
 
 D = Decimal
-
-
-class Env:
-    def __init__(self, maker, redis, clock, account):
-        self.maker, self.redis, self.clock, self.account = maker, redis, clock, account
-        self.snaps: dict[str, L1Snapshot] = {}
-        self.engine = SimExchange(maker, redis, CFG, clock, self.snaps.get)
-
-    async def inst(self, symbol):
-        async with self.maker() as s:
-            return await instrument(s, symbol)
-
-    def set_quote(self, inst, bid, ask, age=1):
-        snap = self.snaps.setdefault(inst.id, L1Snapshot(inst.id, inst.symbol, "fake"))
-        snap.apply(
-            Quote(
-                inst.symbol, self.clock.now() - timedelta(seconds=age), D(bid), D(1), D(ask), D(1)
-            )
-        )
-        return snap
-
-    async def place(self, inst, side, type_=OrderType.MARKET, qty="1", **kw):
-        snap = self.snaps.get(inst.id)
-        q = quote(str(snap.bid), str(snap.ask), self.clock.now()) if snap else None
-        r = oms.OrderRequest(
-            account_id=self.account.id,
-            instrument_id=inst.id,
-            side=side,
-            type=type_,
-            qty=D(qty),
-            **kw,
-        )
-        async with self.maker() as s:
-            order, _ = await oms.place_order(s, r, q, self.clock.now(), CFG)
-        self.engine.on_order_notice(order.id)
-        await self.drain()
-        return await self.order(order.id)
-
-    async def tick(self, inst, event):
-        snap = self.snaps[inst.id]
-        snap.apply(event)
-        self.engine.on_market_event(inst.id, event, snap)
-        await self.drain()
-
-    async def drain(self):
-        while not self.engine.queue.empty():
-            kind, oid, m = self.engine.queue.get_nowait()
-            await self.engine.process(kind, oid, m)
-            self.engine.busy.discard(oid)
-
-    async def order(self, order_id) -> Order:
-        async with self.maker() as s:
-            return await s.get(Order, order_id)
-
-
-@pytest.fixture
-async def env():
-    engine = make_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    maker = make_sessionmaker(engine)
-    async with maker() as s:
-        await seed(s, "fixture")
-        account = await acct_svc.create_account(s, "Test", D(100_000), T0)
-    yield Env(maker, fakeredis.FakeAsyncRedis(decode_responses=True), SimClock(T0), account)
-    await engine.dispose()
 
 
 async def test_market_order_fills_at_ask_on_arrival_and_publishes(env):

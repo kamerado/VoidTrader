@@ -19,6 +19,8 @@ class BrokerConfig:
     max_spread_pct: Decimal = Decimal(5)
     market_buffer_pct: Decimal = Decimal(2)
     market_timeout: float = 10.0
+    fill_model: str = "size_limited"
+    collar_pct: Decimal = Decimal(10)
 
     @classmethod
     def from_settings(cls, s: Settings) -> BrokerConfig:
@@ -28,12 +30,17 @@ class BrokerConfig:
                 crypto_maker_bps=s.broker_crypto_maker_bps,
                 equity_per_share=s.broker_equity_per_share,
                 equity_min=s.broker_equity_min_commission,
+                sec_fee_per_million=s.broker_sec_fee_per_million,
+                taf_per_share=s.broker_taf_per_share,
+                taf_max=s.broker_taf_max,
             ),
             starting_balance=s.broker_starting_balance,
             max_quote_age=s.broker_max_quote_age,
             max_spread_pct=s.broker_max_spread_pct,
             market_buffer_pct=s.broker_market_buffer_pct,
             market_timeout=s.broker_market_timeout,
+            fill_model=s.broker_fill_model,
+            collar_pct=s.broker_collar_pct,
         )
 
 
@@ -50,7 +57,10 @@ class QuoteView:
     def from_dict(cls, d: dict[str, Any]) -> QuoteView:
         def dec(key: str) -> Decimal | None:
             v = d.get(key)
-            return to_decimal(v) if v not in (None, "") else None
+            if v in (None, ""):
+                return None
+            x = to_decimal(v)
+            return x if x > 0 else None  # zero = no quote on that side
 
         ts = d.get("quote_ts")
         return cls(dec("bid"), dec("ask"), dec("last"), parse_ts(ts) if ts else None)

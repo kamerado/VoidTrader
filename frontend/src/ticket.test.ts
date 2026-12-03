@@ -20,6 +20,11 @@ const CFG: BrokerConfig = {
   max_quote_age: 60,
   max_spread_pct: "5",
   market_buffer_pct: "2",
+  sec_fee_per_million: "0",
+  taf_per_share: "0.000166",
+  taf_max: "8.30",
+  fill_model: "size_limited",
+  collar_pct: "10",
 };
 
 const quote = (bid: string, ask: string, ageSec = 1): Snapshot => ({

@@ -11,8 +11,9 @@ import {
 import { describeOrder, useAccount, useBrokerConfig, useOrders, usePositions } from "../account";
 import { formatDecimal } from "../format";
 import { useQuote } from "../hooks";
-import { estimate, isDecimal, qtyFromNotional, validateTicket } from "../ticket";
+import { estimate, isDecimal, qtyFromNotional, sessionNote, validateTicket } from "../ticket";
 import { useToast } from "../toast";
+import { MarketStatus, useMarketSession } from "./MarketStatus";
 
 export const TICKET_PRICE_EVENT = "vt:ticket-price";
 export const TICKET_SIDE_EVENT = "vt:ticket-side";
@@ -56,6 +57,9 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
   const [limit, setLimit] = useState("");
   const [stop, setStop] = useState("");
   const [tif, setTif] = useState<TimeInForce>("day");
+  const [extendedHours, setExtendedHours] = useState(false);
+  const { data: session } = useMarketSession(instrument);
+  const isStock = session?.calendar === "us_equity";
 
   // Chart Alt+click and keyboard shortcuts talk to the ticket through window events.
   useEffect(() => {
@@ -97,7 +101,21 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         : ""
       : amount;
 
-  const input = { side, type, qty, limit, stop, quote, cfg, assetClass: instrument.asset_class };
+  // Extended hours: stocks only, limit orders with DAY/GTC.
+  const extendedAllowed = isStock && type === "limit" && (tif === "day" || tif === "gtc");
+  const input = {
+    side,
+    type,
+    qty,
+    limit,
+    stop,
+    quote,
+    cfg,
+    assetClass: instrument.asset_class,
+    session: session?.state,
+    extendedHours: extendedAllowed && extendedHours,
+  };
+  const note = sessionNote(input);
   const est = estimate(input);
   const problem = account
     ? validateTicket(input, {
@@ -124,6 +142,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         stop_price: type === "stop" || type === "stop_limit" ? stop : undefined,
         client_order_id: crypto.randomUUID(), // makes double-submits harmless
         source: "ui",
+        extended_hours: extendedAllowed && extendedHours,
       }),
     onSuccess: (order) => {
       setAmount("");
@@ -148,6 +167,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
 
   return (
     <form className={`panel ticket ticket-${side}`} onSubmit={submit} aria-label="Order ticket">
+      {isStock && <MarketStatus instrument={instrument} compact />}
       <div className="seg seg-side" role="group" aria-label="Side">
         {(["buy", "sell"] as const).map((s) => (
           <button
@@ -268,6 +288,21 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         </select>
       </label>
 
+      {isStock && (
+        <label
+          className={`check ${extendedAllowed ? "" : "disabled"}`}
+          title="Also trade 04:00–09:30 and 16:00–20:00 ET. Limit orders only; spreads are wider and liquidity thinner."
+        >
+          <input
+            type="checkbox"
+            checked={extendedAllowed && extendedHours}
+            disabled={!extendedAllowed}
+            onChange={(e) => setExtendedHours(e.target.checked)}
+          />
+          Extended hours <span className="muted small">(limit, Day/GTC)</span>
+        </label>
+      )}
+
       <dl className="estimate">
         <dt>Bid / Ask</dt>
         <dd>
@@ -285,6 +320,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         <dd>{money(buyingPower)}</dd>
       </dl>
 
+      {note && !problem && <p className="ticket-note">{note}</p>}
       {problem && amount && (
         <p className="ticket-problem" role="alert">
           {problem}

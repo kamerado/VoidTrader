@@ -112,7 +112,7 @@ async def apply_fill(
     ccy = account.base_currency
     inst = order.instrument
     notional = cash_round(price * qty, ccy)
-    fee = cfg.fees.commission(inst.asset_class, notional, qty, liquidity)
+    fee = cfg.fees.commission(inst.asset_class, notional, qty, liquidity, order.side)
     fill = Fill(
         order=order,
         account_id=account.id,

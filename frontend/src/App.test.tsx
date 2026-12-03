@@ -34,11 +34,14 @@ const ACCOUNT: Account = {
 const CONFIG: BrokerConfig = {
   crypto_taker_bps: "60", crypto_maker_bps: "40", equity_per_share: "0",
   equity_min_commission: "0", max_quote_age: 60, max_spread_pct: "5", market_buffer_pct: "2",
+  sec_fee_per_million: "0", taf_per_share: "0.000166", taf_max: "8.30", fill_model: "size_limited",
+  collar_pct: "10",
 };
 const ORDER: Order = {
   id: "o1", client_order_id: "c1", account_id: "acct", instrument_id: "btc", symbol: "BTC-USD",
   side: "buy", type: "market", tif: "day", qty: "0.01", filled_qty: "0", limit_price: null,
-  stop_price: null, avg_fill_price: null, status: "new", triggered: false, reject_reason: null,
+  stop_price: null, avg_fill_price: null, status: "new", triggered: false, extended_hours: false,
+  reject_reason: null,
   source: "ui", created_at: null, updated_at: null, expires_at: null, closed_at: null,
 };
 let placed: OrderRequest[] = [];

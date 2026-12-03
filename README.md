@@ -13,8 +13,8 @@ No real money is ever involved.
 live charts with indicators, and a full paper-trading workflow: order ticket with exact cost/fee estimates,
 orders drawn on the chart (drag to modify), positions with live P&L, order history and fills, toasts,
 portfolio page with a P&L curve, and multiple paper accounts.
-Next: Phase 4 (realism: market sessions/holidays, margin & short selling, bracket/OCO/trailing orders,
-corporate actions, partial fills). See the [roadmap](docs/05-roadmap.md).
+Phase 4a (market hours, extended hours, size-limited fills, regulatory fees) is done; next is 4b
+(trailing stops, bracket and OCO orders). See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
 
@@ -69,7 +69,13 @@ Open <http://localhost:8080>. The **Trade** page has the chart, the order ticket
 and the account panel (bottom: positions, orders, history, fills).
 
 - **Place orders** from the ticket. Market orders fill at the ask (buy) / bid (sell); they're refused when the
-  quote is stale or the spread is over 5% — use a limit order then. Crypto pays 0.60% taker / 0.40% maker.
+  quote is stale or the spread is over 5% — use a limit order then. Crypto pays 0.60% taker / 0.40% maker;
+  stock sales pay small regulatory fees.
+- **US market hours** follow the NYSE calendar (holidays, early closes). Stock orders trade 09:30–16:00 ET;
+  tick **Extended hours** on a limit order to also trade 04:00–09:30 and 16:00–20:00. Market orders placed
+  while the market is closed wait for the open. Pre/after-hours candles are shaded on the chart.
+- **Fills are size-limited**: an order takes no more than the size shown at the bid/ask, so big orders fill
+  in pieces (set `VT_BROKER_FILL_MODEL=full` for instant full fills).
 - **Alt+click** the chart to use that price in the ticket. **Drag** an order line on the chart to move the order.
 - **B** / **S** switch the ticket between buy and sell; **/** jumps to symbol search.
 - **Portfolio** shows your P&L curve and allocation, and manages paper accounts (create, deposit, reset, delete).

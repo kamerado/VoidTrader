@@ -22,6 +22,7 @@ import { useFeedStatuses, useQuote, useStreamState } from "../hooks";
 import { ema, rsi, sma, vwap, type OhlcvPoint, type Series } from "../indicators";
 import { stream } from "../stream";
 import { usePersistentState, usePersistentString } from "../usePersistentState";
+import { MarketStatus } from "./MarketStatus";
 import { useOrderLines } from "./useOrderLines";
 
 // Chart values are floats for drawing only; prices shown as text use the exact strings.
@@ -63,6 +64,8 @@ interface Bundle {
   chart: IChartApi;
   candles: ISeriesApi<"Candlestick">;
   volume: ISeriesApi<"Histogram">;
+  /** Background band behind pre-market / after-hours candles (stocks, intraday). */
+  session: ISeriesApi<"Histogram">;
   sma: ISeriesApi<"Line">;
   ema: ISeriesApi<"Line">;
   vwap: ISeriesApi<"Line">;
@@ -125,6 +128,23 @@ function tickLabel(time: Time, type: TickMarkType, tf: Timeframe): string {
   }
 }
 
+const nyClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Is this bar (start time, unix seconds) outside regular US hours (09:30-16:00 ET)?
+ *  Early-close days (13:00) aren't distinguished here. */
+export function isExtendedHours(time: number): boolean {
+  const parts = nyClock.formatToParts(new Date(time * 1000));
+  const h = Number(parts.find((x) => x.type === "hour")?.value);
+  const m = Number(parts.find((x) => x.type === "minute")?.value);
+  const minutes = h * 60 + m;
+  return minutes < 9 * 60 + 30 || minutes >= 16 * 60;
+}
+
 export function PriceChart({ instrument }: { instrument: Instrument }) {
   const [tf, setTf] = usePersistentString<Timeframe>("vt.chart.tf", "5m", TIMEFRAMES);
   const [ind, setInd] = usePersistentState<Indicators>("vt.chart.indicators", {
@@ -172,10 +192,24 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
       grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
       rightPriceScale: { borderColor: C.border },
       // rightOffset: a few empty bars after the newest one, also used by "jump to latest".
-      timeScale: { borderColor: C.border, timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      timeScale: {
+        borderColor: C.border,
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 6,
+      },
       crosshair: { mode: CrosshairMode.Normal },
     });
     const precision = decimals(instrument.tick_size);
+    const sessionBand = chart.addSeries(HistogramSeries, {
+      priceScaleId: "session",
+      lastValueVisible: false,
+      priceLineVisible: false,
+      base: 0,
+    });
+    chart
+      .priceScale("session")
+      .applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
     const candles = chart.addSeries(CandlestickSeries, {
       upColor: C.up,
       downColor: C.down,
@@ -202,6 +236,7 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
         priceFormat: { type: "price", precision, minMove: Number(instrument.tick_size) || 0.01 },
       });
     bundle.current = {
+      session: sessionBand,
       chart,
       candles,
       volume,
@@ -217,7 +252,9 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
       setScrolledBack(timeScale.scrollPosition() < -1),
     );
     chart.subscribeCrosshairMove((param) => {
-      const d = param.time ? (param.seriesData.get(candles) as CandlestickData | undefined) : undefined;
+      const d = param.time
+        ? (param.seriesData.get(candles) as CandlestickData | undefined)
+        : undefined;
       if (!d) {
         setLegend(null);
         return;
@@ -233,6 +270,14 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
 
   // Working orders / average cost as lines; drag to modify; Alt+click → ticket price.
   useOrderLines(bundle, container, instrument);
+
+  // Stocks on intraday timeframes: shade candles outside 09:30-16:00 New York.
+  const shadeSessions =
+    (instrument.asset_class === "equity" || instrument.asset_class === "etf") && tf !== "1d";
+  const shade = (p: Pt) =>
+    shadeSessions && isExtendedHours(p.time)
+      ? { time: p.time, value: 1, color: "rgba(240,180,41,0.07)" }
+      : { time: p.time };
 
   // ---------------------------------------------------------------- helpers
   const redrawIndicators = (onlyLast: boolean) => {
@@ -298,6 +343,7 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
     });
     b.candles.setData(pts.current);
     b.volume.setData(pts.current.map(volPt));
+    b.session.setData(pts.current.map(shade));
     applyIndicatorVisibility();
     redrawIndicators(false);
     if (loadedKey.current !== key) {
@@ -330,6 +376,7 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
       else data.push(p);
       b.candles.update(p);
       b.volume.update(volPt(p));
+      b.session.update(shade(p));
       redrawIndicators(true);
       setLive({ key, pt: p });
     });
@@ -363,6 +410,7 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
           <span className="muted">
             {instrument.name} · {instrument.exchange_code}
           </span>
+          <MarketStatus instrument={instrument} />
         </div>
         <div className="chart-quote">
           <span className="price">{formatDecimal(quote?.last)}</span>
@@ -384,7 +432,12 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
       <div className="chart-toolbar">
         <div className="seg" role="group" aria-label="Timeframe">
           {TIMEFRAMES.map((t) => (
-            <button key={t} className={t === tf ? "on" : ""} aria-pressed={t === tf} onClick={() => setTf(t)}>
+            <button
+              key={t}
+              className={t === tf ? "on" : ""}
+              aria-pressed={t === tf}
+              onClick={() => setTf(t)}
+            >
               {t}
             </button>
           ))}
@@ -404,11 +457,21 @@ export function PriceChart({ instrument }: { instrument: Instrument }) {
         </div>
         {shown && (
           <div className="ohlc small">
-            <span>O <b>{shown.open}</b></span>
-            <span>H <b>{shown.high}</b></span>
-            <span>L <b>{shown.low}</b></span>
-            <span>C <b className={shown.close >= shown.open ? "up" : "down"}>{shown.close}</b></span>
-            <span>V <b>{compactVolume(shown.volume)}</b></span>
+            <span>
+              O <b>{shown.open}</b>
+            </span>
+            <span>
+              H <b>{shown.high}</b>
+            </span>
+            <span>
+              L <b>{shown.low}</b>
+            </span>
+            <span>
+              C <b className={shown.close >= shown.open ? "up" : "down"}>{shown.close}</b>
+            </span>
+            <span>
+              V <b>{compactVolume(shown.volume)}</b>
+            </span>
           </div>
         )}
       </div>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
@@ -49,6 +50,27 @@ class Settings(BaseSettings):
     broker_crypto_maker_bps: Decimal = Decimal(40)
     broker_equity_per_share: Decimal = Decimal(0)
     broker_equity_min_commission: Decimal = Decimal(0)
+    #: Regulatory fees on stock SALES (verify current rates; they change yearly).
+    #: SEC Section 31 fee per $1,000,000 sold, and FINRA TAF per share (capped per trade).
+    broker_sec_fee_per_million: Decimal = Decimal(0)
+    broker_taf_per_share: Decimal = Decimal("0.000166")
+    broker_taf_max: Decimal = Decimal("8.30")
+    #: "size_limited": fills are capped by the size shown at the bid/ask (or the size of the
+    #: trade that crossed a resting order), so large orders fill in pieces. "full": always fill
+    #: everything at once (optimistic, like most paper platforms).
+    broker_fill_model: Literal["size_limited", "full"] = "size_limited"
+    #: Fat-finger guard: refuse limit orders priced more than this % through the market.
+    broker_collar_pct: Decimal = Decimal(10)
+    #: Unscheduled US market closures, e.g. a national day of mourning: "2025-01-09,2026-..."
+    market_extra_closures: str = ""
+
+    @property
+    def extra_closure_dates(self) -> list[date]:
+        return [
+            date.fromisoformat(d.strip())
+            for d in self.market_extra_closures.split(",")
+            if d.strip()
+        ]
 
     @model_validator(mode="after")
     def _check_api_key(self) -> Settings:

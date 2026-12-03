@@ -45,6 +45,7 @@ def order_dict(o: Order) -> dict[str, Any]:
         "avg_fill_price": _s(o.avg_fill_price),
         "status": o.status.value,
         "triggered": o.triggered,
+        "extended_hours": o.extended_hours,
         "reject_reason": o.reject_reason,
         "source": o.source,
         "created_at": _t(o.created_at),

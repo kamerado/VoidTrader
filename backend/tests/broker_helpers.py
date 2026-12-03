@@ -45,3 +45,69 @@ async def assert_ledger_balanced(session, account_id: str) -> dict:
 
 def cash_of(bal: dict) -> Decimal:
     return bal.get(LedgerAccount.CASH, D(0))
+
+
+# --------------------------------------------------------------------------- engine test harness
+
+from voidtrader.broker import oms as _oms  # noqa: E402
+from voidtrader.broker.engine import SimExchange  # noqa: E402
+from voidtrader.broker.models import Order, OrderType  # noqa: E402
+from voidtrader.marketdata.types import L1Snapshot, Quote  # noqa: E402
+
+
+class Env:
+    def __init__(self, maker, redis, clock, account):
+        self.maker, self.redis, self.clock, self.account = maker, redis, clock, account
+        self.snaps: dict[str, L1Snapshot] = {}
+        self.engine = SimExchange(maker, redis, CFG, clock, self.snaps.get)
+
+    async def inst(self, symbol):
+        async with self.maker() as s:
+            return await instrument(s, symbol)
+
+    def set_quote(self, inst, bid, ask, age=1, size="1"):
+        snap = self.snaps.setdefault(inst.id, L1Snapshot(inst.id, inst.symbol, "fake"))
+        snap.apply(
+            Quote(
+                inst.symbol,
+                self.clock.now() - timedelta(seconds=age),
+                D(bid),
+                D(size),
+                D(ask),
+                D(size),
+            )
+        )
+        return snap
+
+    async def place(self, inst, side, type_=OrderType.MARKET, qty="1", **kw):
+        snap = self.snaps.get(inst.id)
+        q = quote(str(snap.bid), str(snap.ask), self.clock.now()) if snap else None
+        r = _oms.OrderRequest(
+            account_id=self.account.id,
+            instrument_id=inst.id,
+            side=side,
+            type=type_,
+            qty=D(qty),
+            **kw,
+        )
+        async with self.maker() as s:
+            order, _ = await _oms.place_order(s, r, q, self.clock.now(), CFG)
+        self.engine.on_order_notice(order.id)
+        await self.drain()
+        return await self.order(order.id)
+
+    async def tick(self, inst, event):
+        snap = self.snaps[inst.id]
+        snap.apply(event)
+        self.engine.on_market_event(inst.id, event, snap)
+        await self.drain()
+
+    async def drain(self):
+        while not self.engine.queue.empty():
+            kind, oid, m = self.engine.queue.get_nowait()
+            await self.engine.process(kind, oid, m)
+            self.engine.busy.discard(oid)
+
+    async def order(self, order_id) -> Order:
+        async with self.maker() as s:
+            return await s.get(Order, order_id)

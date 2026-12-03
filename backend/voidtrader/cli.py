@@ -53,8 +53,10 @@ async def _marketdata() -> int:
     from voidtrader.broker.config import BrokerConfig
     from voidtrader.marketdata.sources import build_registry
     from voidtrader.marketdata.worker import MarketDataWorker
+    from voidtrader.markets import calendar
 
     settings = get_settings()
+    calendar.configure(settings.extra_closure_dates)
     if not settings.redis_url:
         print("VT_REDIS_URL is required for the market-data worker", file=sys.stderr)
         return 2
