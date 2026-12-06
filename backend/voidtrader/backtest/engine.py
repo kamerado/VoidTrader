@@ -191,6 +191,34 @@ def _session(d: date, cache: dict[date, TradingDay | None]) -> TradingDay | None
     return cache[d]
 
 
+def bar_span(
+    ts: datetime,
+    tf: Timeframe,
+    stock: bool,
+    extended_hours: bool,
+    sessions: dict[date, TradingDay | None],
+) -> tuple[datetime, datetime] | None:
+    """When the bar starting at ``ts`` trades: (first moment, close). None: outside the
+    session, skip it. US stocks only trade in their session (regular hours, or pre- to
+    post-market with ``extended_hours``), so a daily bar closes at 4pm New York and the
+    bars around the open and close are cut to the session. The live bot runner uses this
+    too, so live bars close at exactly the moments backtest bars do."""
+    if not stock:
+        end = ts + timedelta(days=1) if tf is Timeframe.D1 else ts + timedelta(seconds=tf.seconds)
+        return ts, end
+    day = _session(ts.astimezone(NEW_YORK).date(), sessions)
+    if day is None:
+        return None
+    if tf is Timeframe.D1:
+        return day.open.astimezone(UTC), day.close.astimezone(UTC)
+    lo, hi = (day.pre_open, day.post_close) if extended_hours else (day.open, day.close)
+    lo_u, hi_u = lo.astimezone(UTC), hi.astimezone(UTC)
+    end = ts + timedelta(seconds=tf.seconds)
+    if end <= lo_u or ts >= hi_u:
+        return None
+    return max(ts, lo_u), min(end, hi_u)
+
+
 class Backtester:
     """Runs one strategy over one period. Implements the SDK's ``Broker`` protocol."""
 
@@ -573,28 +601,7 @@ class Backtester:
         self, b: HistBar, tf: Timeframe, stock: bool, sessions: dict[date, TradingDay | None]
     ) -> tuple[datetime, datetime] | None:
         """When this bar trades for the simulation (None: skip it)."""
-        if not stock:
-            end = (
-                b.ts + timedelta(days=1)
-                if tf is Timeframe.D1
-                else b.ts + timedelta(seconds=tf.seconds)
-            )
-            return b.ts, end
-        day = _session(b.ts.astimezone(NEW_YORK).date(), sessions)
-        if day is None:
-            return None
-        if tf is Timeframe.D1:
-            return day.open.astimezone(UTC), day.close.astimezone(UTC)
-        lo, hi = (
-            (day.pre_open, day.post_close)
-            if self.settings.extended_hours
-            else (day.open, day.close)
-        )
-        lo_u, hi_u = lo.astimezone(UTC), hi.astimezone(UTC)
-        end = b.ts + timedelta(seconds=tf.seconds)
-        if end <= lo_u or b.ts >= hi_u:
-            return None
-        return max(b.ts, lo_u), min(end, hi_u)
+        return bar_span(b.ts, tf, stock, self.settings.extended_hours, sessions)
 
     async def _load_benchmark(self) -> tuple[str | None, list[tuple[datetime, float]]]:
         name = self.settings.benchmark

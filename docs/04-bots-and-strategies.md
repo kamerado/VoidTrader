@@ -174,15 +174,47 @@ to the tick).
    API**, which is modelled on real broker APIs (Alpaca-style). Bots built this way are easy to port to
    real brokers later, which is a big plus for a practice platform.
 
-### 5.3 Bot runtime & controls
-- Each running bot = `StrategyRun` bound to **its own paper account** (or sub-account), so P&L is isolated.
-- **Risk guardrails** enforced by the platform, not the bot: max order size, max position, max daily loss,
-  max orders/minute, allowed symbols. A breach → orders rejected, and optionally the bot is auto-stopped.
-- **Kill switch**: stop the bot, cancel all its orders, optionally flatten its positions.
-- **Bot dashboard**: status, live P&L, equity curve, open orders, positions, logs, errors, custom plots.
-- **Crash handling**: an exception in user code stops that bot only and is logged with a traceback.
-- **Restart safety**: on restart, the bot reconciles its state with actual positions/orders from the broker.
-  Real bots must do this too.
+### 5.3 Bot runtime & controls (Phase 6a)
+- **One bot = one paper account.** A bot is a strategy's code, class and parameters frozen at creation
+  ("Run live on paper" on a backtest report copies exactly what was backtested), bound to its own paper
+  account so its P&L is isolated. Only one running bot per account. "Use the strategy's latest code" updates
+  a stopped bot.
+- **Processes.** The `bots` service (`voidtrader bots`) is a supervisor. It reconciles each bot's *desired*
+  state from the database every 5 s (and at once on a Redis `bots:control` message) and runs one child process
+  per bot (`python -m voidtrader.bots.child`). The child holds the user code and speaks JSON lines over
+  stdin/stdout: it gets `bar`, `order`, `fill` and `account` messages and sends back `submit`, `cancel`, `log`
+  and `plot`. Everything trusted (instrument lookups, market-data subscriptions, guardrails, the OMS) stays in
+  the supervisor. `print()` in the bot goes to its log.
+- **Same timing as the backtester.** Closed bars are delivered at the bar's close plus a 2 s grace, using
+  the same bar-span rules (a stock's daily bar closes at 4pm New York; extended hours optional). Before going
+  live the bot replays its last N *warm-up* bars (default 200) through `on_bar` with orders ignored
+  (`self.is_warming_up` is true), so indicators start ready.
+- **Risk guardrails, enforced by the platform**, not the bot: orders per day (default 200), largest order
+  and largest position (notional, off by default), daily loss (default 5% of the day's starting equity) and
+  drawdown from the bot's P&L peak (default 25% of starting capital). An order over a limit is rejected and
+  reported to the bot through `on_order`; a loss limit stops the bot *and closes its positions*; 10
+  consecutive rejections stop it. Loss limits are checked every 15 s.
+- **Kill switch.** Stop a bot: its working orders are canceled and, if asked, its positions are closed at
+  market (orders tagged "close out"). "Stop all bots" does the same for every bot. Close-out runs in the API
+  itself, so it works even when the supervisor is down.
+- **Bot dashboard.** Status, live P&L and equity curve, custom plots (`self.plot`), positions, the bot's
+  orders with their tags, the log, guardrails and run settings, and a staleness warning when the heartbeat
+  (every 10 s) stops.
+- **Crash handling.** An exception in user code stops that bot only; its working orders are canceled, its
+  positions kept, and the message with the line number is shown. A handler that runs longer than
+  `VT_BOT_HANDLER_TIMEOUT` (30 s) is treated the same. Bad symbols and invalid parameters fail at start.
+- **Restart safety.** On SIGTERM the supervisor pauses its bots *without* canceling their orders and leaves
+  them desired-running; on start it resumes every such bot, which re-reads its positions and working orders
+  from the broker before trading. Orders are re-synced every 30 s in case an update was missed. A bot that
+  dies within a minute of starting is retried with backoff (5 s doubling to 5 min).
+
+**What the sandbox is and isn't.** Each child runs as the unprivileged `vtbot` user (when the supervisor is
+root, as in Docker) with a scrubbed environment (no API keys or database URLs), a 1 GiB address-space limit,
+64 open files and no core dumps. That stops a buggy bot from crashing the platform, eating memory, or reading
+secrets from the environment. It is **not** isolation against hostile code: the child can still open network
+connections (Postgres and Redis are reachable on the Docker network, guarded only by their passwords) and
+read world-readable files. For a single-user, self-hosted v1 running your own code that is acceptable; running
+other people's code would need one container per bot with no network (see architecture §9).
 
 ### 5.4 Template bots (pattern C) & visual builder (pattern D)
 - Templates are just SDK strategies with a parameter form: Grid, DCA, Rebalance, TWAP, Trailing-TP.

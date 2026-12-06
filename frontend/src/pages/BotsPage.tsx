@@ -12,10 +12,12 @@ import {
 } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ApiError } from "../api";
+import { RunLiveDialog } from "../components/RunLiveDialog";
 import {
   botKeys,
   bots,
   changedParams,
+  initialParams,
   isActive,
   num,
   parseParam,
@@ -260,6 +262,10 @@ function Workspace({
   });
   useRunNotifications(runs.data);
   const lastFailed = runs.data?.[0]?.status === "failed" ? runs.data[0] : undefined;
+  const [goLive, setGoLive] = useState(false);
+  const liveClass =
+    info.classes.find((c) => c.name === runs.data?.[0]?.class_name) ??
+    (info.classes.length === 1 ? info.classes[0] : undefined);
 
   const markers = useMemo<EditorMarker[]>(() => {
     const out: EditorMarker[] = [];
@@ -357,8 +363,34 @@ function Workspace({
             >
               Delete
             </button>
+            <button
+              className="btn-ghost"
+              onClick={() => setGoLive(true)}
+              disabled={isDirty || !!info.error || !liveClass}
+              title={
+                isDirty
+                  ? "Save first"
+                  : !liveClass
+                    ? "Pick a strategy class in a backtest first"
+                    : "Run this strategy live on a paper account"
+              }
+            >
+              Run live…
+            </button>
           </div>
         </header>
+        {goLive && (
+          <RunLiveDialog
+            source={{
+              kind: "strategy",
+              strategyId: strategy.id,
+              cls: liveClass,
+              params: initialParams(liveClass, runs.data?.[0]?.params),
+            }}
+            defaultName={strategy.name}
+            onClose={() => setGoLive(false)}
+          />
+        )}
         {info.error && (
           <p className="editor-problem">
             Line {info.error.line ?? "?"}: {info.error.message}

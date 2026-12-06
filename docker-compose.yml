@@ -69,6 +69,19 @@ services:
       backend: { condition: service_healthy }  # migrations have run
     restart: unless-stopped
 
+  # Runs live bots. Starts as root only to launch each bot's process as the unprivileged
+  # "vtbot" user (no access to this container's environment, so no secrets).
+  bots:
+    build: ./backend
+    command: ["bots"]
+    user: root
+    env_file: *backend-env-file
+    environment: *backend-env
+    depends_on:
+      backend: { condition: service_healthy }  # migrations have run
+    restart: unless-stopped
+    stop_grace_period: 20s
+
   frontend:
     build: ./frontend
     depends_on: [backend]

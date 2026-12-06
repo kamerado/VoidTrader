@@ -35,6 +35,16 @@ class Settings(BaseSettings):
     #: 1 = run them one after another in the job's own process).
     optimize_workers: int = 4
 
+    # Live bots (the `voidtrader bots` supervisor)
+    #: How many bots may run at the same time.
+    bots_max_running: int = 10
+    #: Memory (address space) each bot process may use, in MB; 0 = no limit.
+    bot_memory_mb: int = 1024
+    #: A handler (on_bar, on_fill, ...) that runs longer than this many seconds stops the bot.
+    bot_handler_timeout: float = 30.0
+    #: When the supervisor runs as root, bot processes run as this (unprivileged) user.
+    bot_user: str = "vtbot"
+
     # Market data — crypto (Coinbase, public, no key)
     coinbase_ws_url: str = "wss://ws-feed.exchange.coinbase.com"
     coinbase_rest_url: str = "https://api.exchange.coinbase.com"

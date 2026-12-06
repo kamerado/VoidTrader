@@ -19,7 +19,9 @@ and margin calls (4c), and corporate actions — splits, dividends, mergers (4d)
 **Phase 5 (strategy SDK and backtester) is complete:** write a bot in Python, in the browser or in
 your own editor, replay years of history through the same simulated broker in seconds with a full
 report, and optimise its parameters with walk-forward testing to see whether they hold up on unseen data.
-Next is Phase 6 (live paper bots).
+**Phase 6 (live paper bots) is under way:** 6a is done — run a backtested strategy live on its own paper
+account, unattended, with platform-enforced guardrails, a kill switch, a live dashboard and restart recovery.
+Next are the public bot API and webhook signals (6b).
 See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
@@ -154,6 +156,30 @@ can't peek at the future. History is downloaded once and cached under `data/bars
 AAPL 5-minute bars run in about 16 seconds. Options: `--param fast=10` (any parameter), `--cash`, `--margin`,
 `--spread-bps`, `--extended-hours`, `--benchmark SPY|none`, `--log` (print the bot's log), `--offline` (no
 database: the built-in instrument list).
+
+### Running a bot live
+
+When a backtest report looks good, press **Run live on paper** on it (or **Run live…** in the strategy
+editor). That exact code and those parameters then run on live prices, on a paper account of their own
+(a new one, or one you choose), until you stop them. The **Live** page lists every bot with its status and
+P&L; each bot has a dashboard with its equity curve, custom plots, positions, orders and log.
+
+- **Same rules as the backtest.** The bot gets finished bars at the same moment the backtester would hand
+  them over (a 1-minute bar right after the minute closes, a stock's daily bar after 4pm New York), and its
+  orders go through the normal order checks, fill engine and fees. Before trading it replays the last
+  *warm-up* bars (200 by default) so its indicators are ready; orders during the warm-up are ignored.
+- **Guardrails** are enforced by the platform, whatever the code does: orders per day (200), daily loss (5%)
+  and drawdown (25%) by default, plus an optional largest order and largest position. An order over a limit
+  is rejected; hitting a loss limit stops the bot and closes its positions; 10 rejections in a row stop it.
+- **Kill switch.** Stop one bot (its working orders are canceled, optionally its positions closed), or press
+  **Stop all bots** on the Live page. Closing out works even if the bot runner is down.
+- **Errors** stop only that bot; the dashboard shows the message and the line, with a link to the editor.
+- **Restarts.** Bots run in the `bots` container. When it restarts (an update, a reboot), running bots are
+  paused with their orders left working and resumed automatically, picking up their positions and orders.
+
+Each bot runs in its own process as an unprivileged user, with memory and file limits and a time limit per
+handler. That keeps a broken bot from taking others down; it is not a security boundary against
+malicious code (see [bots & strategies §5.3](docs/04-bots-and-strategies.md)), so only run code you trust.
 
 ### How live data flows
 

@@ -20,6 +20,7 @@ import {
   type Run,
 } from "../backtest";
 import { EquityChart, PlotsChart, PriceChart } from "../components/BacktestCharts";
+import { RunLiveDialog } from "../components/RunLiveDialog";
 import { OptimizationResults } from "./OptimizationReport";
 import { useToast } from "../toast";
 
@@ -142,6 +143,7 @@ function RunView({ run }: { run: Run }) {
     onError: (e) => notify("error", "Could not delete", String(e)),
   });
   const optimizing = run.kind === "optimize";
+  const [goLive, setGoLive] = useState(false);
   const what = optimizing ? "optimisation" : "backtest";
   const editLink = run.strategy_id
     ? `/bots/${run.strategy_id}${run.error_line ? `?line=${run.error_line}` : ""}`
@@ -168,6 +170,11 @@ function RunView({ run }: { run: Run }) {
           </p>
         </div>
         <div className="editor-actions">
+          {run.status === "done" && !optimizing && (
+            <button className="btn-primary" onClick={() => setGoLive(true)}>
+              Run live on paper
+            </button>
+          )}
           {editLink && (
             <Link className="btn-ghost" to={editLink}>
               Edit strategy
@@ -190,6 +197,13 @@ function RunView({ run }: { run: Run }) {
         </div>
       </div>
 
+      {goLive && (
+        <RunLiveDialog
+          source={{ kind: "run", runId: run.id, className: run.class_name, params: run.params }}
+          defaultName={`${run.class_name ?? run.strategy_name} live`}
+          onClose={() => setGoLive(false)}
+        />
+      )}
       {isActive(run.status) && (
         <div className="panel pad run-live">
           <p>

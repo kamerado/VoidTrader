@@ -13,6 +13,7 @@ from redis.asyncio import Redis
 from voidtrader import __version__
 from voidtrader.api.routes import protected, public
 from voidtrader.api.routes_backtest import router as backtest_router
+from voidtrader.api.routes_bots import router as bots_router
 from voidtrader.api.routes_broker import router as broker_router
 from voidtrader.api.routes_marketdata import router as marketdata_router
 from voidtrader.api.routes_watchlists import router as watchlists_router
@@ -94,6 +95,7 @@ def create_app(
         watchlists_router,
         broker_router,
         backtest_router,
+        bots_router,
         stream_router,
     ):
         app.include_router(router, prefix=API_PREFIX)

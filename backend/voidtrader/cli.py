@@ -237,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     p_seed.add_argument("--if-empty", action="store_true", help="only seed an empty database")
 
     sub.add_parser("marketdata", help="run the market-data ingest worker")
+    sub.add_parser("bots", help="run the live bot supervisor")
     sub.add_parser("assets", help="refresh stock borrow/margin flags from Alpaca")
     sub.add_parser(
         "corporate-actions", help="fetch split/dividend/merger announcements from Alpaca"
@@ -280,6 +281,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "marketdata":
         try:
             return asyncio.run(_marketdata())
+        except KeyboardInterrupt:
+            return 0
+    if args.command == "bots":
+        from voidtrader.bots.supervisor import run_supervisor
+
+        try:
+            return asyncio.run(run_supervisor(get_settings()))
         except KeyboardInterrupt:
             return 0
     return 1

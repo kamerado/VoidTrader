@@ -5,6 +5,8 @@ import { Layout } from "./components/Layout";
 import { BacktestComparePage } from "./pages/BacktestComparePage";
 import { BacktestReportPage } from "./pages/BacktestReportPage";
 import { BotsPage } from "./pages/BotsPage";
+import { LiveBotPage } from "./pages/LiveBotPage";
+import { LiveBotsPage } from "./pages/LiveBotsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MarketsPage } from "./pages/MarketsPage";
 import { PortfolioPage } from "./pages/PortfolioPage";
@@ -35,6 +37,8 @@ export function App() {
         <Route path="/bots/compare" element={<BacktestComparePage />} />
         <Route path="/bots/runs/:runId" element={<BacktestReportPage />} />
         <Route path="/bots/:strategyId" element={<BotsPage />} />
+        <Route path="/live" element={<LiveBotsPage />} />
+        <Route path="/live/:botId" element={<LiveBotPage />} />
         <Route path="*" element={<Navigate to="/trade" replace />} />
       </Route>
     </Routes>

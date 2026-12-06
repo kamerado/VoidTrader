@@ -1,0 +1,226 @@
+// Live bots (Phase 6): strategies running unattended against their own paper account.
+
+import { apiFetch, type AccountType, type Order } from "./api";
+import type { ParamValue } from "./backtest";
+
+export type BotStatus = "stopped" | "starting" | "running" | "stopping" | "error";
+
+export interface Guardrails {
+  max_order_value: number | null;
+  max_position_pct: number | null;
+  max_orders_per_day: number | null;
+  max_daily_loss_pct: number | null;
+  max_drawdown_pct: number | null;
+}
+
+export interface LiveBot {
+  id: string;
+  name: string;
+  strategy_id: string | null;
+  class_name: string | null;
+  params: Record<string, ParamValue>;
+  account_id: string;
+  account_name: string | null;
+  guardrails: Guardrails;
+  warmup_bars: number;
+  extended_hours: boolean;
+  desired: "running" | "stopped";
+  status: BotStatus;
+  stale: boolean;
+  stop_reason: string | null;
+  error_line: number | null;
+  symbols: string[];
+  subscriptions: [string, string][];
+  started_at: string | null;
+  stopped_at: string | null;
+  heartbeat_at: string | null;
+  created_at: string;
+  equity: string | null;
+  pnl: string | null;
+  capital: string | null;
+}
+
+export interface LiveBotDetail extends LiveBot {
+  code: string;
+}
+
+export interface BotLogLine {
+  id: number;
+  ts: string;
+  level: string;
+  source: "bot" | "system";
+  message: string;
+}
+
+export type BotOrder = Order & { tag: string | null };
+
+export interface CreateBotRequest {
+  name: string;
+  strategy_id?: string;
+  run_id?: string;
+  class_name?: string | null;
+  params?: Record<string, ParamValue>;
+  account_id?: string;
+  new_account?: { name?: string; cash: number; type: AccountType };
+  guardrails?: Partial<Guardrails>;
+  warmup_bars?: number;
+  extended_hours?: boolean;
+  start?: boolean;
+}
+
+export const live = {
+  list: (signal?: AbortSignal) => apiFetch<LiveBot[]>("/bots", { signal }),
+  get: (id: string, signal?: AbortSignal) => apiFetch<LiveBotDetail>(`/bots/${id}`, { signal }),
+  create: (req: CreateBotRequest) =>
+    apiFetch<LiveBotDetail>("/bots", { method: "POST", body: req }),
+  update: (
+    id: string,
+    body: {
+      name?: string;
+      params?: Record<string, ParamValue>;
+      guardrails?: Partial<Guardrails>;
+      warmup_bars?: number;
+      extended_hours?: boolean;
+      refresh_code?: boolean;
+    },
+  ) => apiFetch<LiveBotDetail>(`/bots/${id}`, { method: "PATCH", body }),
+  start: (id: string) => apiFetch<LiveBotDetail>(`/bots/${id}/start`, { method: "POST" }),
+  stop: (id: string, flatten = false) =>
+    apiFetch<LiveBotDetail>(`/bots/${id}/stop`, { method: "POST", body: { flatten } }),
+  stopAll: (flatten: boolean) =>
+    apiFetch<{ stopped: number; closed: string[] }>("/bots/stop-all", {
+      method: "POST",
+      body: { flatten },
+    }),
+  remove: (id: string) => apiFetch<void>(`/bots/${id}`, { method: "DELETE" }),
+  logs: (id: string, after?: number, signal?: AbortSignal) =>
+    apiFetch<BotLogLine[]>(`/bots/${id}/logs`, { params: { after }, signal }),
+  plots: (id: string, signal?: AbortSignal) =>
+    apiFetch<Record<string, [string, number][]>>(`/bots/${id}/plots`, { signal }),
+  orders: (id: string, signal?: AbortSignal) =>
+    apiFetch<BotOrder[]>(`/bots/${id}/orders`, { signal }),
+};
+
+export const liveKeys = {
+  all: ["live-bots"] as const,
+  one: (id: string) => ["live-bot", id] as const,
+  plots: (id: string) => ["live-bot-plots", id] as const,
+  orders: (id: string) => ["live-bot-orders", id] as const,
+};
+
+/** What to call the bot's state, and how to colour it. */
+export function statusOf(bot: LiveBot): { label: string; tone: "ok" | "warn" | "bad" | "off" } {
+  if (bot.stale) return { label: "not responding", tone: "bad" };
+  switch (bot.status) {
+    case "running":
+      return { label: "running", tone: "ok" };
+    case "starting":
+      return { label: "starting", tone: "warn" };
+    case "stopping":
+      return { label: "stopping", tone: "warn" };
+    case "error":
+      return { label: "stopped: problem", tone: "bad" };
+    default:
+      return { label: "stopped", tone: "off" };
+  }
+}
+
+/** Should be running (or is on its way): offer Stop rather than Start. */
+export function isLive(bot: LiveBot): boolean {
+  return bot.desired === "running" || bot.status === "starting" || bot.status === "running";
+}
+
+export const GUARDRAILS: {
+  key: keyof Guardrails;
+  label: string;
+  unit: string;
+  help: string;
+  integer?: boolean;
+}[] = [
+  {
+    key: "max_daily_loss_pct",
+    label: "Daily loss limit",
+    unit: "%",
+    help: "Stop and close positions if today's loss reaches this share of the day's starting equity",
+  },
+  {
+    key: "max_drawdown_pct",
+    label: "Drawdown limit",
+    unit: "%",
+    help: "Stop and close positions if P&L falls this far (as % of capital) below its best level",
+  },
+  {
+    key: "max_order_value",
+    label: "Largest order",
+    unit: "$",
+    help: "Reject any single order worth more than this",
+  },
+  {
+    key: "max_position_pct",
+    label: "Largest position",
+    unit: "% of equity",
+    help: "Reject orders that would make one position bigger than this",
+  },
+  {
+    key: "max_orders_per_day",
+    label: "Orders per day",
+    unit: "",
+    help: "Reject orders beyond this many in a trading day",
+    integer: true,
+  },
+];
+
+export const DEFAULT_GUARDRAILS: Guardrails = {
+  max_order_value: null,
+  max_position_pct: null,
+  max_orders_per_day: 200,
+  max_daily_loss_pct: 5,
+  max_drawdown_pct: 25,
+};
+
+/** Form text → guardrails (empty = off). Returns the names of invalid fields too. */
+export function parseGuardrails(text: Record<keyof Guardrails, string>): {
+  value: Guardrails;
+  bad: (keyof Guardrails)[];
+} {
+  const value = { ...DEFAULT_GUARDRAILS };
+  const bad: (keyof Guardrails)[] = [];
+  for (const g of GUARDRAILS) {
+    const raw = text[g.key].trim();
+    if (raw === "") {
+      value[g.key] = null;
+      continue;
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0 || (g.integer && !Number.isInteger(n))) bad.push(g.key);
+    else value[g.key] = n;
+  }
+  return { value, bad };
+}
+
+export function guardrailText(g: Guardrails): Record<keyof Guardrails, string> {
+  const out = {} as Record<keyof Guardrails, string>;
+  for (const def of GUARDRAILS) out[def.key] = g[def.key] == null ? "" : String(g[def.key]);
+  return out;
+}
+
+export function describeGuardrail(key: keyof Guardrails, v: number | null): string {
+  if (v == null) return "off";
+  const def = GUARDRAILS.find((g) => g.key === key);
+  if (def?.unit === "$") return `$${v.toLocaleString()}`;
+  return `${v.toLocaleString()}${def?.unit ? (def.unit.startsWith("%") ? def.unit : ` ${def.unit}`) : ""}`;
+}
+
+/** "AAPL 5m, MSFT 5m" */
+export function subscriptionText(bot: LiveBot): string {
+  return bot.subscriptions.map(([s, tf]) => `${s} ${tf}`).join(", ") || bot.symbols.join(", ");
+}
+
+export function since(iso: string | null, now = Date.now()): string {
+  if (!iso) return "—";
+  const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+}

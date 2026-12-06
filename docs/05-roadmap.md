@@ -243,12 +243,19 @@ Python, so only load strategies you trust.
 report. ✅ (5a), and do the same from the browser. ✅ (5b), and can check whether its parameters are overfitted. ✅ (5c)
 
 ## Phase 6: Live paper bots
-- Sandboxed bot runner (separate processes, resource limits), bound to dedicated paper (sub-)accounts
-- Platform-enforced risk guardrails, kill switch, auto-stop on errors/limits
-- Bot dashboard: status, P&L, equity, orders, logs, custom plots. State persistence + reconciliation on restart
-- **Public bot API** (REST + WS, Alpaca-style) so external bots in any language can trade the paper accounts
-- Webhook signal endpoint (TradingView-alert style)
-- Template bots: Grid, DCA, Rebalance, TWAP
+- ✅ (6a) Sandboxed bot runner (separate processes, resource limits), bound to dedicated paper (sub-)accounts
+- ✅ (6a) Platform-enforced risk guardrails, kill switch, auto-stop on errors/limits
+- ✅ (6a) Bot dashboard: status, P&L, equity, orders, logs, custom plots. State persistence + reconciliation on restart
+- (6b) **Public bot API** (REST + WS, Alpaca-style) so external bots in any language can trade the paper accounts
+- (6b) Webhook signal endpoint (TradingView-alert style)
+- (6c) Template bots: Grid and DCA (✅ 5c examples), Rebalance, TWAP
+- (6c) Backtest-vs-live consistency check: replay a bot's live period in the backtester and compare the fills
+
+**6a as built:** a supervisor service (`bots` container) runs one child process per bot. The child holds the
+user code and talks to the supervisor over stdin/stdout only (no database or Redis access); the supervisor
+feeds it closed bars at the same moment the backtester would, places its orders through the normal OMS after
+the guardrail checks, and records which orders are the bot's. The API only records the desired state
+(running/stopped), so the kill switch's close-out works even when the supervisor is down.
 
 **Done when:** the same SMA-cross code that was backtested runs live on paper for a week, unattended,
 and its fills are consistent with what the backtester would have produced for that week.

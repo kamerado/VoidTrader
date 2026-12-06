@@ -574,6 +574,12 @@ class Strategy:
     def price(self, symbol: str) -> float | None:
         return self._broker.last_price(symbol)
 
+    @property
+    def is_warming_up(self) -> bool:
+        """True while a live bot replays recent history before trading (orders sent now
+        are ignored). Never true in a backtest."""
+        return bool(getattr(self._broker, "warming_up", False))
+
     def plot(self, name: str, value: float) -> None:
         """Record a custom series (shown with the backtest report)."""
         self._broker.record(name, value)

@@ -16,7 +16,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY . .
 RUN uv sync --frozen --no-dev \
-    && useradd --system --no-create-home app \
+    && useradd --system --no-create-home app     && useradd --system --no-create-home vtbot \
     && mkdir -p /app/data && chown app:app /app/data
 USER app
 

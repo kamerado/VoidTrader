@@ -2,6 +2,7 @@
 # Container start. First argument picks the role:
 #   api         (default) migrate the schema, seed on first run, serve the API
 #   marketdata  run the market-data ingest worker
+#   bots        run the live bot supervisor
 set -e
 
 role="${1:-api}"
@@ -15,6 +16,9 @@ case "$role" in
     ;;
   marketdata)
     exec voidtrader marketdata
+    ;;
+  bots)
+    exec voidtrader bots
     ;;
   *)
     exec "$@"

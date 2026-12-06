@@ -194,8 +194,11 @@ VoidTrader/
 ## 9. Security & safety (even for a sim)
 
 - API keys for data vendors live in `.env` / a secrets store, **never** in git or sent to the browser.
-- User bot code runs in a sandbox: separate process, CPU/memory/time limits, no filesystem/network
-  except our SDK's API. Later: one container per bot.
+- User bot code runs in a separate process per bot (Phase 6a): unprivileged `vtbot` user, scrubbed
+  environment (no secrets), memory/open-file limits, a per-handler time limit, and no database or Redis
+  client — it talks to the supervisor over stdin/stdout only. It is *not* yet network- or
+  filesystem-isolated, so it guards against bugs, not hostile code. Later: one container per bot with no
+  network, if VoidTrader ever runs code the owner didn't write.
 - Platform API uses API keys (for bots) and session auth (for UI) from day one, even single-user.
 
 ## 10. Open questions (decide when we reach them)
