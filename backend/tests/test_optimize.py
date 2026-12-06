@@ -300,6 +300,28 @@ async def test_failed_optimisation_points_at_the_line(client) -> None:
         ("dca.py", {"frequency": "weekly"}, "2026-06-01", "2026-11-01", False),
         ("dca.py", {"frequency": "monthly", "amount": 5000}, "2026-01-01", "2026-11-01", False),
         ("grid.py", {"spacing": 2.0}, "2026-09-01", "2026-11-01", False),
+        ("rebalance.py", {"band": 0.5}, "2026-01-01", "2026-11-01", False),
+        (
+            "rebalance.py",
+            {"targets": "BTC-USD:50, ETH-USD:40", "frequency": "weekly"},
+            "2026-06-01",
+            "2026-11-01",
+            False,
+        ),
+        (
+            "twap.py",
+            {"amount": 20_000, "slices": 6, "duration_minutes": 30},
+            "2026-10-05",
+            "2026-10-06",
+            False,
+        ),
+        (
+            "twap.py",
+            {"symbol": "AAPL", "side": "sell", "quantity": 10, "start_at": "10:00"},
+            "2026-10-05",
+            "2026-10-07",
+            True,
+        ),  # selling short needs a margin account
     ],
 )
 async def test_examples_run_and_trade(
@@ -316,5 +338,17 @@ async def test_examples_run_and_trade(
         assert {f.side for f in result.fills} == {"buy"}
     if file == "pairs.py":
         assert {f.symbol for f in result.fills} == {"KO", "PEP"}
+    if file == "rebalance.py":  # several symbols, near their targets at the end
+        held = {p.symbol: p.market_value for p in result.final_positions}
+        assert len(held) >= 2
+        equity = result.equity[-1][1]
+        for sym, w in bt.strategy.weights.items():  # type: ignore[attr-defined]
+            assert abs(held.get(sym, 0) / equity - w) < 0.15, (sym, held, equity)
+    if file == "twap.py":
+        if "quantity" in params:  # whole shares: slices smaller than one catch up later
+            assert sum(f.qty for f in result.fills) == params["quantity"]
+        else:
+            assert len(result.fills) >= params["slices"] - 1
+        assert any("TWAP done" in msg for _, _, msg in result.logs), result.logs[-3:]
     if file == "opening_range.py":  # flat every night
         assert not result.final_positions or result.final_positions[0].qty == 0

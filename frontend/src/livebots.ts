@@ -1,7 +1,7 @@
 // Live bots (Phase 6): strategies running unattended against their own paper account.
 
 import { apiFetch, type AccountType, type Order } from "./api";
-import type { ParamValue } from "./backtest";
+import type { ParamValue, Point, Report, ReportFill, Run } from "./backtest";
 
 export type BotStatus = "stopped" | "starting" | "running" | "stopping" | "error";
 
@@ -99,6 +99,9 @@ export const live = {
     apiFetch<Record<string, [string, number][]>>(`/bots/${id}/plots`, { signal }),
   orders: (id: string, signal?: AbortSignal) =>
     apiFetch<BotOrder[]>(`/bots/${id}/orders`, { signal }),
+  checks: (id: string, signal?: AbortSignal) => apiFetch<Run[]>(`/bots/${id}/checks`, { signal }),
+  createCheck: (id: string, body: CheckRequest) =>
+    apiFetch<Run>(`/bots/${id}/checks`, { method: "POST", body }),
 };
 
 export const liveKeys = {
@@ -106,6 +109,7 @@ export const liveKeys = {
   one: (id: string) => ["live-bot", id] as const,
   plots: (id: string) => ["live-bot-plots", id] as const,
   orders: (id: string) => ["live-bot-orders", id] as const,
+  checks: (id: string) => ["live-bot-checks", id] as const,
 };
 
 /** What to call the bot's state, and how to colour it. */
@@ -223,4 +227,143 @@ export function since(iso: string | null, now = Date.now()): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+}
+
+// ------------------------------------------------------------------ consistency checks
+
+export interface CheckRequest {
+  start?: string | null;
+  end?: string | null;
+  spread_bps: number;
+  tolerance_bps: number;
+}
+
+export type Verdict = "consistent" | "close" | "different" | "no_trades";
+
+export interface CheckSide {
+  ts: string;
+  qty: number;
+  price: number;
+  commission: number;
+  fills: number;
+}
+
+export type CheckRowStatus = "matched" | "live_only" | "backtest_only" | "bot_off";
+
+export interface CheckRow {
+  status: CheckRowStatus;
+  symbol: string;
+  side: "buy" | "sell";
+  tag: string | null;
+  live: CheckSide | null;
+  backtest: CheckSide | null;
+  time_diff_s: number | null;
+  /** Positive: the live fill was worse. */
+  price_diff_bps: number | null;
+  qty_diff_pct: number | null;
+  ok: boolean;
+}
+
+export interface CheckSummary {
+  live_orders: number;
+  backtest_orders: number;
+  matched: number;
+  live_only: number;
+  backtest_only: number;
+  bot_off: number;
+  qty_mismatches: number;
+  outside_tolerance: number;
+  match_rate: number | null;
+  price_diff_bps: {
+    mean: number | null;
+    median: number | null;
+    worst: number | null;
+    best: number | null;
+  };
+  live_pnl: number;
+  backtest_pnl: number;
+  backtest_pnl_bot_on: number;
+  live_fees: number;
+  backtest_fees: number;
+  suggested_spread_bps: number | null;
+}
+
+export interface Consistency {
+  verdict: Verdict;
+  reasons: string[];
+  summary: CheckSummary;
+  rows: CheckRow[];
+  tolerance_bps: number;
+  window_s: number;
+  marks: Record<string, number>;
+  bot_id: string;
+  notes: string[];
+  gaps: [string, string][];
+  live_equity: Point[];
+  initial_positions: [string, string, string][];
+  warmup_bars: number;
+}
+
+export type CheckReport = Report & { consistency: Consistency };
+
+export const VERDICTS: Record<Verdict, { label: string; tone: "ok" | "warn" | "bad" | "off" }> = {
+  consistent: { label: "Consistent", tone: "ok" },
+  close: { label: "Mostly consistent", tone: "warn" },
+  different: { label: "Different", tone: "bad" },
+  no_trades: { label: "No trades yet", tone: "off" },
+};
+
+export const ROW_STATUS: Record<CheckRowStatus, string> = {
+  matched: "matched",
+  live_only: "live only",
+  backtest_only: "backtest only",
+  bot_off: "bot was off",
+};
+
+export type CheckPeriod = "run" | "24h" | "7d" | "custom";
+
+/** The period a preset stands for (empty: the server picks the bot's latest run). */
+export function checkPeriod(
+  preset: CheckPeriod,
+  custom: { start: string; end: string },
+  now = new Date(),
+): { start?: string; end?: string } {
+  if (preset === "run") return {};
+  if (preset === "custom")
+    return {
+      start: custom.start ? new Date(custom.start).toISOString() : undefined,
+      end: custom.end ? new Date(custom.end).toISOString() : undefined,
+    };
+  const hours = preset === "24h" ? 24 : 24 * 7;
+  return {
+    start: new Date(now.getTime() - hours * 3_600_000).toISOString(),
+    end: now.toISOString(),
+  };
+}
+
+/** "+3.2 bp" with the sign; "—" for none. */
+export function bp(x: number | null | undefined, digits = 1): string {
+  if (x == null) return "—";
+  return `${x > 0 ? "+" : ""}${x.toFixed(digits)} bp`;
+}
+
+/** The fills of one side of the comparison as report fills (for chart markers). */
+export function sideFills(rows: CheckRow[], side: "live" | "backtest"): ReportFill[] {
+  return rows.flatMap((r) => {
+    const s = r[side];
+    return s
+      ? [
+          {
+            ts: s.ts,
+            symbol: r.symbol,
+            side: r.side,
+            qty: s.qty,
+            price: s.price,
+            commission: s.commission,
+            realized_pnl: null,
+            tag: r.tag,
+          },
+        ]
+      : [];
+  });
 }

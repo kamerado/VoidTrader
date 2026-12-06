@@ -138,11 +138,18 @@ function RunView({ run }: { run: Run }) {
     mutationFn: () => bots.deleteRun(run.id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["backtests"] });
-      void navigate(run.strategy_id ? `/bots/${run.strategy_id}` : "/bots");
+      void navigate(back);
     },
     onError: (e) => notify("error", "Could not delete", String(e)),
   });
   const optimizing = run.kind === "optimize";
+  const replay = run.kind === "replay";
+  const back =
+    replay && run.bot_id
+      ? `/live/${run.bot_id}`
+      : run.strategy_id
+        ? `/bots/${run.strategy_id}`
+        : "/bots";
   const [goLive, setGoLive] = useState(false);
   const what = optimizing ? "optimisation" : "backtest";
   const editLink = run.strategy_id
@@ -154,13 +161,16 @@ function RunView({ run }: { run: Run }) {
       <div className="page-head report-head">
         <div>
           <p className="muted small crumbs">
-            <Link to={run.strategy_id ? `/bots/${run.strategy_id}` : "/bots"}>
-              ← {run.strategy_name}
-            </Link>
+            {replay && run.bot_id ? (
+              <Link to={`/live/${run.bot_id}/checks/${run.id}`}>← Backtest vs live</Link>
+            ) : (
+              <Link to={back}>← {run.strategy_name}</Link>
+            )}
           </p>
           <h1>
             {run.class_name ?? run.strategy_name}
-            {optimizing && <span className="muted"> optimisation</span>}{" "}
+            {optimizing && <span className="muted"> optimisation</span>}
+            {replay && <span className="muted"> replay of the live bot</span>}{" "}
             <span className={`tag run-${run.status}`}>{run.status}</span>
           </h1>
           <p className="muted small">
@@ -170,7 +180,7 @@ function RunView({ run }: { run: Run }) {
           </p>
         </div>
         <div className="editor-actions">
-          {run.status === "done" && !optimizing && (
+          {run.status === "done" && !optimizing && !replay && (
             <button className="btn-primary" onClick={() => setGoLive(true)}>
               Run live on paper
             </button>

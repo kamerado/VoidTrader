@@ -202,6 +202,12 @@ to the tick).
 - **Bot dashboard.** Status, live P&L and equity curve, custom plots (`self.plot`), positions, the bot's
   orders with their tags, the log, guardrails and run settings, and a staleness warning when the heartbeat
   (every 10 s) stops.
+- **Backtest vs live** (Phase 6c). Each start records a *run* (code, class, parameters, warm-up, extended
+  hours; ended by a stop, a service shutdown, or, if the service died, at the last heartbeat). A
+  consistency check replays a period of those runs in the backtester from the account's state at its start
+  (cash, and positions with their cost, from the ledger) with the same warm-up, then matches the replay's
+  orders to the bot's live ones and reports what differs and why. The backtester gained two settings for
+  this, available to any backtest: `warmup_bars` and `initial_positions`.
 - **Crash handling.** An exception in user code stops that bot only; its working orders are canceled, its
   positions kept, and the message with the line number is shown. A handler that runs longer than
   `VT_BOT_HANDLER_TIMEOUT` (30 s) is treated the same. Bad symbols and invalid parameters fail at start.
@@ -219,7 +225,8 @@ read world-readable files. For a single-user, self-hosted v1 running your own co
 other people's code would need one container per bot with no network (see architecture §9).
 
 ### 5.4 Template bots (pattern C) & visual builder (pattern D)
-- Templates are just SDK strategies with a parameter form: Grid, DCA, Rebalance, TWAP, Trailing-TP.
+- Templates are just SDK strategies with a parameter form: Grid, DCA, Rebalance and TWAP are built
+  (`voidtrader/sdk/examples/`); Trailing-TP is a single order type (a trailing stop) rather than a bot.
 - The visual builder produces a rule tree (JSON) that a generic `RuleStrategy` interprets. The same engine,
   backtester and risk controls apply.
 - **Webhook signals** (Phase 6b): a secret URL per webhook (`POST /api/hooks/<token>`) accepts

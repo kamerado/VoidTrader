@@ -39,9 +39,17 @@ from voidtrader.broker import accounts as acct_svc
 from voidtrader.broker import oms
 from voidtrader.broker.config import BrokerConfig, QuoteView
 from voidtrader.broker.engine import SimExchange
+from voidtrader.broker.ledger import Leg, post
 from voidtrader.broker.margin import Leverage, leverage_factor
 from voidtrader.broker.margin_desk import MarginDesk
-from voidtrader.broker.models import Account, AccountType, OrderStatus, Position
+from voidtrader.broker.models import (
+    Account,
+    AccountType,
+    LedgerAccount,
+    OrderStatus,
+    Position,
+    PositionLot,
+)
 from voidtrader.broker.models import Fill as DbFill
 from voidtrader.broker.models import Order as DbOrder
 from voidtrader.broker.risk import assess
@@ -76,6 +84,13 @@ class BacktestSettings:
     #: None for no comparison.
     benchmark: str | None = "auto"
     broker: BrokerConfig = field(default_factory=BrokerConfig)
+    #: Bars of history fed to ``on_bar`` before ``start`` with orders ignored, as a live
+    #: bot warms up (0 = none: indicators fill up during the run instead).
+    warmup_bars: int = 0
+    #: Positions held at ``start``: (symbol, quantity, cost basis), negative for shorts.
+    #: Their cost is part of ``cash`` (``cash`` is the book value: cash plus cost), so a
+    #: replay of a live account starts from that account's exact state.
+    initial_positions: tuple[tuple[str, Decimal, Decimal], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "start", ensure_utc(self.start))
@@ -263,6 +278,9 @@ class Backtester:
         self.last: dict[str, float] = {}
         self.bars_seen: dict[tuple[str, Timeframe], list[Bar]] = {}
         self._started = False
+        #: True while history before the start is replayed (orders ignored).
+        self.warming_up = False
+        self._warm_now: datetime | None = None
         self._series: list[tuple[str, Timeframe, list[HistBar], list[datetime], list[datetime]]]
         self._series = []
         self._feed_series: dict[int, int] = {}  # feed -> index into _series
@@ -294,7 +312,7 @@ class Backtester:
     # ================================================================== Broker protocol
 
     def now(self) -> datetime:
-        return self.clock.now()
+        return self._warm_now or self.clock.now()
 
     def add_instrument(self, symbol: str, exchange: str | None = None) -> InstrumentInfo:
         if self._started:
@@ -391,6 +409,10 @@ class Backtester:
             stop_price=None if spec.stop_price is None else float(spec.stop_price),
             tag=spec.tag,
         )
+        if self.warming_up:
+            handle.status = "rejected"
+            handle.reason = "orders are ignored while the bot warms up"
+            return handle
         self._intents.append((spec, handle))
         return handle
 
@@ -405,9 +427,13 @@ class Backtester:
         return [h for h in out if sym is None or h.symbol == sym]
 
     def record(self, name: str, value: float) -> None:
+        if self.warming_up:
+            return
         self.plots.setdefault(name, []).append((self.now(), float(value)))
 
     def log(self, level: int, message: str) -> None:
+        if self.warming_up:
+            return  # as live: replayed history isn't logged
         if len(self.logs) < MAX_LOGS:
             self.logs.append((self.now(), logging.getLevelName(level), message))
         elif len(self.logs) == MAX_LOGS:
@@ -459,6 +485,8 @@ class Backtester:
             if not self.subs:
                 raise ValueError("the strategy subscribed to no bars (call subscribe_bars)")
             await self._copy_instruments()
+            await self._seed_positions()
+            warmup = await self._load_warmup()
             events, feeds, frames = await self._load_events()
             bench_sym, bench = await self._load_benchmark()
             self._add_warnings(frames)
@@ -466,6 +494,7 @@ class Backtester:
             self._started = True
 
             await self._refresh()
+            self._warm_up(warmup)
             self.strategy.on_start()
             await self._dispatch()
             await self._replay(events, feeds)
@@ -560,7 +589,10 @@ class Backtester:
         for sym, tf in self.subs:
             info = self.infos[sym]
             try:
-                df = await self.cache.load(sym, info.exchange, tf, s.start, s.end)
+                # From one bar earlier: a bar that opened before the start but closes
+                # after it belongs to the run (a live bot started mid-bar trades on it).
+                since = s.start - timedelta(seconds=tf.seconds)
+                df = await self.cache.load(sym, info.exchange, tf, since, s.end)
             except DataUnavailable as exc:
                 raise ValueError(str(exc)) from exc
             bars = to_bars(df)
@@ -568,7 +600,9 @@ class Backtester:
             stock = self.rows[sym]["asset_class"] in US_STOCK_CLASSES
             for b in bars:
                 span = self._span(b, tf, stock, sessions)
-                if span is None:
+                # Skipped, closed by the start, or not open yet at the end. A bar still
+                # open at the end only provides ticks up to the end (no close).
+                if span is None or span[1] <= s.start or span[0] >= s.end:
                     continue
                 kept.append(b)
                 starts.append(span[0])
@@ -581,7 +615,8 @@ class Backtester:
         events: list[tuple[datetime, int, int, int, int]] = []
         for k, (sym, tf, _bars, starts, ends) in enumerate(self._series):
             for i, end in enumerate(ends):
-                events.append((end, CLOSE, k, i, tf.seconds))
+                if end <= s.end:
+                    events.append((end, CLOSE, k, i, tf.seconds))
             if tf is not finest[sym] or any(f.symbol == sym for f in feeds):
                 continue
             tick = self.infos[sym].tick_size
@@ -591,11 +626,104 @@ class Backtester:
                 third = (t1 - t0) / 3
                 times = (t0, t0 + third, t0 + 2 * third, t1 - timedelta(seconds=1))
                 for n, t in enumerate(times):
-                    events.append((t, TICK, f, i, n))
+                    if t <= s.end:
+                        events.append((t, TICK, f, i, n))
             self._feed_series[f] = k
         # Closes before ticks at the same moment; finer timeframes close first.
         events.sort(key=lambda e: (e[0], e[1], e[4] if e[1] == CLOSE else 0, e[2]))
         return events, feeds, frames
+
+    async def _seed_positions(self) -> None:
+        """Open the starting positions at their cost (moved from cash to securities)."""
+        if not self.settings.initial_positions:
+            return
+        start = self.settings.start
+        async with self.maker() as s:
+            for sym, qty, cost in self.settings.initial_positions:
+                if not qty:
+                    continue
+                if sym not in self.infos:  # not the strategy's: leave it (and its cost) out
+                    post(
+                        s, self.account_id, "USD",
+                        [Leg(LedgerAccount.CASH, -cost), Leg(LedgerAccount.CAPITAL, cost)],
+                        "transfer", start, memo=f"{sym} position left out",
+                    )  # fmt: skip
+                    self.warnings.append(
+                        f"The account held {qty:f} {sym}, which this strategy doesn't trade; "
+                        "it is left out."
+                    )
+                    continue
+                iid = self.iid[sym]
+                s.add(
+                    Position(
+                        account_id=self.account_id, instrument_id=iid, qty=qty,
+                        cost_basis=cost, realized_pnl=Decimal(0), opened_at=start,
+                    )
+                )  # fmt: skip
+                s.add(
+                    PositionLot(
+                        account_id=self.account_id, instrument_id=iid, fill_id="opening",
+                        opened_at=start, qty=qty, cost=cost,
+                    )
+                )  # fmt: skip
+                post(
+                    s, self.account_id, "USD",
+                    [Leg(LedgerAccount.SECURITIES, cost), Leg(LedgerAccount.CASH, -cost)],
+                    "transfer", start, instrument_id=iid, memo=f"opening position {qty:f} {sym}",
+                )  # fmt: skip
+            await s.commit()
+        self._dirty = True
+
+    async def _load_warmup(self) -> list[Bar]:
+        """The last ``warmup_bars`` bars of every subscription that closed by the start,
+        in delivery order (as a live bot's warm-up)."""
+        s = self.settings
+        n = s.warmup_bars
+        if n <= 0:
+            return []
+        out: list[tuple[datetime, int, Bar]] = []
+        sessions: dict[date, TradingDay | None] = {}
+        for sym, tf in self.subs:
+            info = self.infos[sym]
+            stock = self.rows[sym]["asset_class"] in US_STOCK_CLASSES
+            since = s.start - warmup_lookback(tf, n, stock, s.extended_hours)
+            try:
+                df = await self.cache.load(sym, info.exchange, tf, since, s.start)
+            except DataUnavailable as exc:
+                self.warnings.append(f"No warm-up history for {sym} {tf.value}: {exc}")
+                continue
+            kept: list[Bar] = []
+            for b in to_bars(df):
+                span = self._span(b, tf, stock, sessions)
+                if span is None or span[1] > s.start:
+                    continue
+                kept.append(
+                    Bar(sym, tf.value, b.ts, span[1], b.open, b.high, b.low, b.close, b.volume)
+                )
+            kept = kept[-n:]
+            if len(kept) < n:
+                self.warnings.append(
+                    f"Only {len(kept)} of {n} warm-up bars of {sym} {tf.value} were available."
+                )
+            out.extend((b.end, tf.seconds, b) for b in kept)
+        out.sort(key=lambda x: (x[0], x[1]))
+        return [b for _, _, b in out]
+
+    def _warm_up(self, bars: list[Bar]) -> None:
+        """Feed history before the start through ``on_bar``; orders sent now are ignored."""
+        if not bars:
+            return
+        self.warming_up = True
+        try:
+            for bar in bars:
+                self._warm_now = bar.end
+                self.bars_seen[(bar.symbol, Timeframe(bar.timeframe))].append(bar)
+                self.last[bar.symbol] = bar.close
+                self.strategy.on_bar(bar)
+        finally:
+            self.warming_up = False
+            self._warm_now = None
+            self._intents.clear()
 
     def _span(
         self, b: HistBar, tf: Timeframe, stock: bool, sessions: dict[date, TradingDay | None]
@@ -672,6 +800,9 @@ class Backtester:
                 await self._drain()
                 exchange.check_timers()
                 await self._drain()
+                nxt = events[n + 1] if n + 1 < total else None
+                if nxt is not None and nxt[0] == t and nxt[1] == TICK:
+                    continue  # every instrument's quote for this moment first, then handlers
                 if self._callbacks or self._intents:
                     await self._dispatch()
                 continue
@@ -718,6 +849,15 @@ class Backtester:
         await self._dispatch()
         if self._dirty:
             await self._refresh()
+        # Ticks after the last close (a bar still open at the end) may have filled orders.
+        if self.curve and clock.now() > self.curve[-1][0]:
+            eq = self.equity()
+            self.curve.append((clock.now(), eq))
+            gross = sum(
+                abs(q) * self.last.get(s, 0.0) * float(self.infos[s].multiplier)
+                for s, (q, _) in self._pos.items()
+            )
+            self.exposure.append(gross / eq if eq > 0 else 0.0)
 
     def _tick(self, feed: _Feed, t: datetime, price: float, size: float, hs: float) -> None:
         tick_f, tick = feed.tick_f, feed.tick
@@ -939,6 +1079,18 @@ class Backtester:
         self._bp_factor = (
             0.0 if a.mode is Leverage.CASH else float(leverage_factor(a.mode, self.cfg.margin))
         )
+
+
+def warmup_lookback(tf: Timeframe, n: int, stock: bool, extended_hours: bool) -> timedelta:
+    """How far back ``n`` bars of ``tf`` reach, with room for nights, weekends and
+    holidays (stocks) and gaps in the data."""
+    if tf.seconds >= 86_400:
+        days = n * tf.seconds / 86_400
+    else:  # intraday: only the traded hours of each day produce bars
+        per_day = 86_400 if not stock else 57_600 if extended_hours else 23_400
+        days = n * tf.seconds / per_day
+    days *= 1.5 if stock else 1.2
+    return timedelta(days=min(days + 5, 3650))
 
 
 def _path(b: HistBar, n: int) -> float:

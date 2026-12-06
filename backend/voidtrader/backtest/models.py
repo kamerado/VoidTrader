@@ -37,7 +37,10 @@ class BacktestRun(Base):
     """One backtest. The code is a snapshot, so later edits don't change old results."""
 
     __tablename__ = "backtest_runs"
-    __table_args__ = (Index("ix_backtest_runs_strategy", "strategy_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_backtest_runs_strategy", "strategy_id", "created_at"),
+        Index("ix_backtest_runs_bot", "bot_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     strategy_id: Mapped[str | None] = mapped_column(
@@ -45,8 +48,11 @@ class BacktestRun(Base):
     )
     strategy_name: Mapped[str] = mapped_column(String(80))
     class_name: Mapped[str | None] = mapped_column(String(80))
-    #: "backtest" (one run) or "optimize" (many runs over a parameter space).
+    #: "backtest" (one run), "optimize" (many runs over a parameter space) or "replay"
+    #: (a live bot's period, to check its fills against the backtester's).
     kind: Mapped[str] = mapped_column(String(16), default="backtest")
+    #: Replays: the live bot checked (deleted with it).
+    bot_id: Mapped[str | None] = mapped_column(String(36))
     code: Mapped[str] = mapped_column(Text)
     params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     #: start, end, cash, margin, spread_bps, fill_model, extended_hours, benchmark

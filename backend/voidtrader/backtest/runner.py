@@ -23,7 +23,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
@@ -53,6 +53,7 @@ from voidtrader.backtest.report import build_report, summary_of
 from voidtrader.broker.config import BrokerConfig
 from voidtrader.core.config import Settings
 from voidtrader.marketdata.sources import SourceRegistry
+from voidtrader.marketdata.types import Timeframe
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +85,11 @@ def backtest_settings(raw: dict[str, Any], broker: BrokerConfig) -> BacktestSett
         extended_hours=bool(raw.get("extended_hours", False)),
         benchmark=None if bench in (None, "", "none") else str(bench),
         broker=broker,
+        warmup_bars=int(raw.get("warmup_bars", 0)),
+        initial_positions=tuple(
+            (str(sym), Decimal(str(q)), Decimal(str(c)))
+            for sym, q, c in raw.get("initial_positions") or []
+        ),
     )
 
 
@@ -135,6 +141,63 @@ async def _optimize(
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+async def _replay(
+    maker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    registry: SourceRegistry,
+    run: BacktestRun,
+    on_progress: Callable[[float, str], None],
+) -> dict[str, Any]:
+    """Backtest a live bot's period, then compare with what it really did."""
+    from voidtrader.bots import consistency  # the bot side imports this module
+
+    spec = run.spec or {}
+    cls = load_strategy_source(run.code, run.class_name)
+    base = backtest_settings(run.settings, BrokerConfig.from_settings(settings))
+    bt = Backtester(
+        cls(**run.params),
+        base,
+        BarCache(settings.data_dir, registry),
+        refdata=maker,
+        progress=lambda frac: on_progress(frac, "replaying"),
+    )
+    result = await bt.run()
+    report = build_report(result)
+    on_progress(1.0, "comparing with the live fills")
+    finest = min((Timeframe(tf).seconds for _, tf in result.subscriptions), default=60)
+    window = timedelta(seconds=max(finest, 60) + 120)
+    async with maker() as s:
+        live = await consistency.live_fills(s, spec["bot_id"], base.start, base.end)
+        curve = await consistency.live_equity(s, spec["account_id"], base.start, base.end)
+    replay = [
+        {
+            "order_id": f.order_id, "ts": f.ts, "symbol": f.symbol, "side": f.side,
+            "qty": f.qty, "price": f.price, "commission": f.commission, "tag": f.tag,
+        }
+        for f in result.fills
+    ]  # fmt: skip
+    off = [(_day(a), _day(b)) for a, b in spec.get("gaps") or []]
+    result_ = consistency.compare(
+        live,
+        replay,
+        window=window,
+        off=off,
+        tolerance_bps=float(spec.get("tolerance_bps", consistency.DEFAULT_TOLERANCE_BPS)),
+        spread_bps=base.spread_bps,
+        marks=dict(bt.last),
+        mult={sym: float(info.multiplier) for sym, info in bt.infos.items()},
+    )
+    report["consistency"] = result_ | {
+        "bot_id": spec["bot_id"],
+        "notes": spec.get("notes") or [],
+        "gaps": spec.get("gaps") or [],
+        "live_equity": consistency.downsample(curve),
+        "initial_positions": run.settings.get("initial_positions") or [],
+        "warmup_bars": base.warmup_bars,
+    }
+    return report
+
+
 async def execute_run(
     maker: async_sessionmaker[AsyncSession],
     settings: Settings,
@@ -171,6 +234,15 @@ async def execute_run(
         if run.kind == "optimize":
             report = await _optimize(maker, settings, registry, run, workers, on_progress)
             summary = summary_of_optimization(report)
+        elif run.kind == "replay":
+            report = await _replay(maker, settings, registry, run, on_progress)
+            c = report["consistency"]
+            summary = summary_of(report) | {
+                "verdict": c["verdict"],
+                "match_rate": c["summary"]["match_rate"],
+                "live_orders": c["summary"]["live_orders"],
+                "backtest_orders": c["summary"]["backtest_orders"],
+            }
         else:
             cls = load_strategy_source(run.code, run.class_name)
             strategy = cls(**run.params)

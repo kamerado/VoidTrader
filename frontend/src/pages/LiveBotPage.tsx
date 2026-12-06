@@ -6,6 +6,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { broker } from "../api";
 import { accountKeys, describeOrder } from "../account";
 import { PlotsChart } from "../components/BacktestCharts";
+import { ConsistencyPanel } from "../components/ConsistencyPanel";
 import { EquityChart } from "../components/EquityChart";
 import { money } from "../components/AccountPanel";
 import { paramText, tone } from "../backtest";
@@ -430,6 +431,7 @@ export function LiveBotPage() {
           </header>
           <Orders botId={b.id} />
         </section>
+        <ConsistencyPanel bot={b} />
         <BotLog key={b.id} botId={b.id} active={active} />
         <Settings key={`${b.id}-${b.status}`} bot={b} />
       </div>

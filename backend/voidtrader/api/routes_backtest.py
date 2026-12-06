@@ -120,6 +120,7 @@ class RunOut(BaseModel):
     id: str
     kind: str
     strategy_id: str | None
+    bot_id: str | None = None
     strategy_name: str
     class_name: str | None
     params: dict[str, Any]
@@ -285,7 +286,12 @@ async def list_backtests(
     strategy_id: str | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[BacktestRun]:
-    stmt = select(BacktestRun).order_by(BacktestRun.created_at.desc()).limit(limit)
+    stmt = (
+        select(BacktestRun)
+        .where(BacktestRun.kind != "replay")  # consistency checks are listed with their bot
+        .order_by(BacktestRun.created_at.desc())
+        .limit(limit)
+    )
     if strategy_id:
         stmt = stmt.where(BacktestRun.strategy_id == strategy_id)
     return list((await session.execute(stmt)).scalars())

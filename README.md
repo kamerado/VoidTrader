@@ -19,10 +19,12 @@ and margin calls (4c), and corporate actions — splits, dividends, mergers (4d)
 **Phase 5 (strategy SDK and backtester) is complete:** write a bot in Python, in the browser or in
 your own editor, replay years of history through the same simulated broker in seconds with a full
 report, and optimise its parameters with walk-forward testing to see whether they hold up on unseen data.
-**Phase 6 (live paper bots) is under way:** run a backtested strategy live on its own paper account,
+**Phase 6 (live paper bots) is built:** run a backtested strategy live on its own paper account,
 unattended, with platform-enforced guardrails, a kill switch, a live dashboard and restart recovery (6a);
 let bots written in any language trade through an Alpaca-compatible API, and turn TradingView alerts into
-orders with webhooks (6b). Next: more templates and the backtest-vs-live check (6c).
+orders with webhooks (6b); rebalancing and TWAP templates, and a backtest-vs-live check that replays a
+bot's live period in the backtester and compares the fills (6c). What's left is its acceptance test: a
+week of unattended live trading that the check finds consistent.
 See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
@@ -107,7 +109,8 @@ and the account panel (bottom: positions, orders, history, fills).
 ### Backtesting a bot
 
 Open **Bots** in the web UI, pick a template (blank, SMA crossover, RSI mean reversion, opening-range breakout,
-pairs trading, dollar-cost averaging, grid trading) and edit the code in the browser. The typed class attributes become a form; choose a period, press **Run backtest** and watch the
+pairs trading, dollar-cost averaging, grid trading, portfolio rebalancing, TWAP execution) and edit the code in
+the browser. The typed class attributes become a form; choose a period, press **Run backtest** and watch the
 progress. Each finished run has a report (equity vs SPY, drawdown, trades on the price chart, monthly returns,
 metrics, log), and you can tick several runs and **Compare** them. Errors in the code are underlined as you type,
 and a run that crashes points the editor at the failing line.
@@ -177,6 +180,16 @@ P&L; each bot has a dashboard with its equity curve, custom plots, positions, or
 - **Errors** stop only that bot; the dashboard shows the message and the line, with a link to the editor.
 - **Restarts.** Bots run in the `bots` container. When it restarts (an update, a reboot), running bots are
   paused with their orders left working and resumed automatically, picking up their positions and orders.
+
+**Backtest vs live.** On a bot's dashboard, **Run check** replays a stretch of its live trading (its latest
+run, the last day or week, or any period up to 31 days) in the backtester: the code it actually ran, starting
+from the account's real cash and positions, with the same warm-up. The result lists the orders side by side,
+whether each happened in both, how much later and at what price the live one filled (in basis points;
+positive = live was worse), the P&L of each, and a verdict with plain-language reasons. Stretches when the bot
+wasn't running are marked rather than counted, and when live fills are consistently worse it suggests the
+spread to use in backtests. Expect small price differences: live orders fill at real quotes a few seconds
+after the bar closes, the backtest at the next bar's open plus a modelled spread, and live bars built from the
+stream can differ slightly from the provider's history, which can tip a borderline signal either way.
 
 Each bot runs in its own process as an unprivileged user, with memory and file limits and a time limit per
 handler. That keeps a broken bot from taking others down; it is not a security boundary against

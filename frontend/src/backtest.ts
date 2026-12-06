@@ -48,6 +48,11 @@ export type RunStatus = "queued" | "running" | "done" | "failed" | "canceled";
 export interface RunSummary {
   /** Optimisations only: "optimize", what was ranked and what won. */
   kind?: "optimize";
+  /** Consistency checks (replays of a live bot) only. */
+  verdict?: "consistent" | "close" | "different" | "no_trades";
+  match_rate?: number | null;
+  live_orders?: number;
+  backtest_orders?: number;
   objective?: string;
   backtests?: number;
   walk_forward?: boolean;
@@ -80,7 +85,7 @@ export interface RunSettings {
   benchmark: string;
 }
 
-export type RunKind = "backtest" | "optimize";
+export type RunKind = "backtest" | "optimize" | "replay";
 
 export interface WalkForwardSpec {
   folds: number;
@@ -103,6 +108,8 @@ export interface Run {
   kind: RunKind;
   spec: OptimizeSpec | null;
   strategy_id: string | null;
+  /** Consistency checks: the live bot replayed. */
+  bot_id?: string | null;
   strategy_name: string;
   class_name: string | null;
   params: Record<string, ParamValue>;

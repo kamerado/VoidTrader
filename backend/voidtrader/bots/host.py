@@ -48,7 +48,7 @@ from voidtrader.bots.guardrails import (
     check_losses,
     check_order,
 )
-from voidtrader.bots.models import Bot, BotLog, BotOrder, BotPlot, BotStatus
+from voidtrader.bots.models import Bot, BotLog, BotOrder, BotPlot, BotRun, BotStatus
 from voidtrader.broker import accounts as acct_svc
 from voidtrader.broker import oms
 from voidtrader.broker.config import BrokerConfig, QuoteView
@@ -166,6 +166,7 @@ class BotHost:
         self.ctx = ctx
         self.proc: asyncio.subprocess.Process | None = None
         self.account_id = ""
+        self.run_id = ""  # this run's BotRun row
         self.guard = Guardrails()
         self.insts: dict[str, _Inst] = {}  # symbol -> instrument
         self.by_iid: dict[str, _Inst] = {}
@@ -273,6 +274,26 @@ class BotHost:
             self.extended = bot.extended_hours
             self.peak_pnl = bot.peak_pnl
             code, class_name, params, warmup = bot.code, bot.class_name, bot.params, bot.warmup_bars
+            # A run left open (the bot service died) ended when the bot was last seen.
+            for old in (
+                await s.execute(
+                    select(BotRun).where(BotRun.bot_id == self.bot_id, BotRun.stopped_at.is_(None))
+                )
+            ).scalars():
+                old.stopped_at = max(old.started_at, bot.heartbeat_at or bot.stopped_at or now)
+                old.stop_reason = "the bot service stopped unexpectedly"
+            run = BotRun(
+                bot_id=self.bot_id,
+                started_at=now,
+                code=code,
+                class_name=class_name,
+                params=dict(params or {}),
+                warmup_bars=warmup,
+                extended_hours=bot.extended_hours,
+            )
+            s.add(run)
+            await s.flush()
+            self.run_id = run.id
             bot.status = BotStatus.STARTING.value
             bot.started_at, bot.heartbeat_at, bot.stopped_at = now, now, None
             bot.stop_reason, bot.error_line = None, None
@@ -397,6 +418,8 @@ class BotHost:
         except Exception:
             log.exception("bot %s: cleanup failed", self.bot_id)
         await self._flush_logs()
+        with contextlib.suppress(Exception):
+            await self._end_run(now, kind, reason)
         if kind == "shutdown":
             return
         with contextlib.suppress(Exception):
@@ -410,6 +433,17 @@ class BotHost:
                 stopped_at=now,
                 heartbeat_at=now,
             )
+
+    async def _end_run(self, now: datetime, kind: str, reason: str | None) -> None:
+        if not self.run_id:
+            return
+        text = {"shutdown": "the bot service stopped", "user": "stopped by you"}.get(kind)
+        async with self.ctx.maker() as s:
+            run = await s.get(BotRun, self.run_id)
+            if run is not None and run.stopped_at is None:
+                run.stopped_at = now
+                run.stop_reason = (reason or text or kind)[:200]
+                await s.commit()
 
     # ================================================================== the process
 

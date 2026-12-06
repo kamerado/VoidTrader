@@ -16,11 +16,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from voidtrader.api.deps import SessionDep, require_api_key
-from voidtrader.api.routes_backtest import _cast_value
+from voidtrader.api.routes_backtest import RunDetail, RunOut, _cast_value, _runner
 from voidtrader.api.routes_broker import get_quotes
 from voidtrader.backtest.introspect import inspect_code
-from voidtrader.backtest.models import BacktestRun, StrategyCode
-from voidtrader.bots import service
+from voidtrader.backtest.models import BacktestRun, RunStatus, StrategyCode
+from voidtrader.backtest.runner import report_path
+from voidtrader.bots import consistency, service
 from voidtrader.bots.guardrails import GuardrailError, Guardrails
 from voidtrader.bots.models import Bot, BotLog, BotOrder, BotPlot, BotStatus
 from voidtrader.broker import accounts as acct_svc
@@ -110,6 +111,16 @@ class LogOut(BaseModel):
     level: str
     source: str
     message: str
+
+
+class CheckIn(BaseModel):
+    #: The period to replay; both empty: the bot's latest run.
+    start: datetime | None = None
+    end: datetime | None = None
+    #: Spread the replay models, in basis points (as in a backtest).
+    spread_bps: float = Field(default=2.0, ge=0, le=500)
+    #: A matched fill this much worse live than in the replay counts as a difference.
+    tolerance_bps: float = Field(default=consistency.DEFAULT_TOLERANCE_BPS, gt=0, le=1000)
 
 
 class StopAllOut(BaseModel):
@@ -385,6 +396,16 @@ async def delete_bot(bot_id: str, request: Request, session: SessionDep) -> Resp
     gone = service.is_stale(bot, _clock(request).now())  # nothing is running it any more
     if bot.desired == "running" or (bot.status in ACTIVE and not gone):
         raise HTTPException(status.HTTP_409_CONFLICT, "stop the bot first")
+    checks = (
+        (await session.execute(select(BacktestRun).where(BacktestRun.bot_id == bot.id)))
+        .scalars()
+        .all()
+    )
+    for run in checks:
+        if not run.status.finished:
+            await _runner(request).cancel(run.id)
+        report_path(request.app.state.settings.data_dir, run.id).unlink(missing_ok=True)
+        await session.delete(run)
     await session.delete(bot)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -486,3 +507,57 @@ async def bot_orders(
         stmt = stmt.where(Order.status.in_(PENDING_STATUSES))
     rows = (await session.execute(stmt.order_by(Order.created_at.desc()).limit(limit))).all()
     return [{**order_dict(o), "tag": tag} for o, tag in rows]
+
+
+# --------------------------------------------------------------------------- consistency
+
+
+@router.post("/bots/{bot_id}/checks", response_model=RunDetail, status_code=status.HTTP_201_CREATED)
+async def create_check(
+    bot_id: str, body: CheckIn, request: Request, session: SessionDep
+) -> BacktestRun:
+    """Replay a period of the bot's live trading in the backtester and compare the fills
+    (runs in the background like a backtest; the result is in its report)."""
+    bot = await _bot(session, bot_id)
+    runner = _runner(request)
+    try:
+        prep = await consistency.prepare(
+            session,
+            bot,
+            now=_clock(request).now(),
+            start=body.start,
+            end=body.end,
+            spread_bps=body.spread_bps,
+            tolerance_bps=body.tolerance_bps,
+        )
+    except consistency.CheckError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    run = BacktestRun(
+        kind="replay",
+        bot_id=bot.id,
+        strategy_name=prep["name"],
+        class_name=prep["class_name"],
+        code=prep["code"],
+        params=prep["params"],
+        settings=prep["settings"],
+        spec=prep["spec"],
+        status=RunStatus.QUEUED,
+    )
+    session.add(run)
+    await session.commit()
+    runner.submit(run.id)
+    return run
+
+
+@router.get("/bots/{bot_id}/checks", response_model=list[RunOut])
+async def list_checks(
+    bot_id: str, session: SessionDep, limit: Annotated[int, Query(ge=1, le=100)] = 20
+) -> list[BacktestRun]:
+    await _bot(session, bot_id)
+    stmt = (
+        select(BacktestRun)
+        .where(BacktestRun.bot_id == bot_id, BacktestRun.kind == "replay")
+        .order_by(BacktestRun.created_at.desc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars())

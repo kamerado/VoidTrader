@@ -54,8 +54,12 @@ class Trade:
         return d
 
 
-def round_trips(fills: Sequence[FillRecord]) -> list[Trade]:
-    """Group fills into flat-to-flat trades per symbol (open trades come last)."""
+def round_trips(
+    fills: Sequence[FillRecord],
+    opening: Sequence[tuple[str, float, float, datetime]] = (),
+) -> list[Trade]:
+    """Group fills into flat-to-flat trades per symbol (open trades come last).
+    ``opening``: positions held before the first fill, as (symbol, qty, price, time)."""
     done: list[Trade] = []
     open_: dict[str, Trade] = {}
     held: dict[str, float] = {}
@@ -64,6 +68,12 @@ def round_trips(fills: Sequence[FillRecord]) -> list[Trade]:
     entry_qty: dict[str, float] = {}
     exit_val: dict[str, float] = {}
     exit_qty: dict[str, float] = {}
+    for sym, qty, price, ts in opening:
+        if qty:
+            open_[sym] = Trade(sym, "long" if qty > 0 else "short", ts, price, abs(qty))
+            entry_val[sym], entry_qty[sym] = price * abs(qty), abs(qty)
+            exit_val[sym] = exit_qty[sym] = 0.0
+            held[sym] = qty
 
     def start(f: FillRecord, qty: float) -> None:
         open_[f.symbol] = Trade(f.symbol, "long" if qty > 0 else "short", f.ts, f.price, abs(qty))
@@ -195,7 +205,8 @@ def compute(result: BacktestResult) -> dict[str, Any]:
     downside = math.sqrt(statistics.fmean([min(r, 0.0) ** 2 for r in rets])) if rets else 0.0
     max_dd, dd_days, _ = drawdown(curve)
 
-    trades = round_trips(result.fills)
+    opening = [(sym, float(q), float(c / q), s.start) for sym, q, c in s.initial_positions if q]
+    trades = round_trips(result.fills, opening)
     closed = [t for t in trades if not t.open]
     wins = [t.pnl for t in closed if t.pnl > 0]
     losses = [t.pnl for t in closed if t.pnl <= 0]

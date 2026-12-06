@@ -43,8 +43,20 @@ export function candleIndex(starts: number[], t: number): number {
   return lo;
 }
 
+export interface MarkerLook {
+  /** Text before the count ("B"/"S" when absent). */
+  label?: string;
+  shape?: "arrow" | "circle";
+  colors?: [buy: string, sell: string];
+}
+
 /** Buy/sell markers, at most one of each side per candle (labelled with the fill count). */
-export function fillMarkers(candles: Candle[], fills: ReportFill[]): SeriesMarker<Time>[] {
+export function fillMarkers(
+  candles: Candle[],
+  fills: ReportFill[],
+  look: MarkerLook = {},
+): SeriesMarker<Time>[] {
+  const [buyColor, sellColor] = look.colors ?? ["#26a69a", "#ef5350"];
   const starts = candles.map((c) => toTime(c[0]));
   const groups = new Map<string, { time: number; side: "buy" | "sell"; n: number }>();
   for (const f of fills) {
@@ -57,13 +69,17 @@ export function fillMarkers(candles: Candle[], fills: ReportFill[]): SeriesMarke
   }
   return [...groups.values()]
     .sort((a, b) => a.time - b.time)
-    .map((g) => ({
-      time: g.time as UTCTimestamp,
-      position: g.side === "buy" ? "belowBar" : "aboveBar",
-      shape: g.side === "buy" ? "arrowUp" : "arrowDown",
-      color: g.side === "buy" ? "#26a69a" : "#ef5350",
-      text: g.n > 1 ? `${g.side === "buy" ? "B" : "S"}×${g.n}` : g.side === "buy" ? "B" : "S",
-    }));
+    .map((g) => {
+      const label = look.label ?? (g.side === "buy" ? "B" : "S");
+      const arrow = g.side === "buy" ? "arrowUp" : "arrowDown";
+      return {
+        time: g.time as UTCTimestamp,
+        position: g.side === "buy" ? "belowBar" : "aboveBar",
+        shape: look.shape === "circle" ? "circle" : arrow,
+        color: g.side === "buy" ? buyColor : sellColor,
+        text: g.n > 1 ? `${label}×${g.n}` : label,
+      };
+    });
 }
 
 function useChart(build: (chart: IChartApi) => void, deps: unknown[]) {
@@ -283,4 +299,41 @@ export function CompareChart({ series }: { series: CompareSeries[] }) {
     [series],
   );
   return <div ref={el} className="bt-chart bt-chart-tall" />;
+}
+
+/** Price candles with two sets of fills: the live bot's and the backtest replay's. */
+export function FillsCompareChart({
+  candles,
+  live,
+  backtest,
+}: {
+  candles: Candle[];
+  live: ReportFill[];
+  backtest: ReportFill[];
+}) {
+  const el = useChart(
+    (chart) => {
+      const series = chart.addSeries(CandlestickSeries, {
+        upColor: "#26a69a",
+        downColor: "#ef5350",
+        borderVisible: false,
+        wickUpColor: "#26a69a",
+        wickDownColor: "#ef5350",
+      });
+      series.setData(
+        candles.map(([t, open, high, low, close]) => ({ time: toTime(t), open, high, low, close })),
+      );
+      const markers = [
+        ...fillMarkers(candles, backtest, {
+          label: "bt",
+          shape: "circle",
+          colors: ["#4f8cff", "#f0b429"],
+        }),
+        ...fillMarkers(candles, live, { label: "live" }),
+      ].sort((a, b) => (a.time as number) - (b.time as number));
+      createSeriesMarkers(series, markers);
+    },
+    [candles, live, backtest],
+  );
+  return <div ref={el} className="bt-chart" />;
 }

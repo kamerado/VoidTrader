@@ -18,7 +18,7 @@ from tests.broker_helpers import CFG, T0, Env
 from tests.fakes import fake_registry
 from voidtrader.bots.guardrails import GuardrailError, Guardrails, check_losses, check_order
 from voidtrader.bots.host import BotHost, HostContext
-from voidtrader.bots.models import Bot, BotLog, BotOrder, BotPlot
+from voidtrader.bots.models import Bot, BotLog, BotOrder, BotPlot, BotRun
 from voidtrader.bots.supervisor import Supervisor
 from voidtrader.broker import accounts as acct_svc
 from voidtrader.broker.models import Order, OrderStatus
@@ -439,6 +439,17 @@ async def test_restart_reconciles_orders_and_stop_cancels_them(env):
     await asyncio.wait_for(task, 20)
     assert (await _orders(env))[0].status is OrderStatus.CANCELED
     assert "Canceled 1 working order" in await _logs(env, bot_id)
+
+    # Each run is recorded with the code it ran, for the consistency check.
+    async with env.maker() as s:
+        runs = list(
+            (
+                await s.execute(select(BotRun).where(BotRun.bot_id == bot_id).order_by(BotRun.id))
+            ).scalars()
+        )
+    assert len(runs) == 2 and all(r.stopped_at is not None for r in runs)
+    assert {r.stop_reason for r in runs} == {"the bot service stopped", "stopped by you"}
+    assert runs[0].code == BUYER and runs[0].params == {"limit": 90.0} and runs[0].warmup_bars == 5
 
 
 async def test_supervisor_follows_desired_state(env):

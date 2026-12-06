@@ -667,3 +667,27 @@ h1 .tag { font-size: 12px; vertical-align: middle; }
   align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--border); font-size: 13px;
 }
 .hook-events .payload { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- Phase 6c: backtest vs live */
+.consistency { display: flex; flex-direction: column; gap: 16px; }
+.consistency-panel .pad > p { margin-top: 0; }
+.check-form { display: flex; flex-direction: column; gap: 10px; }
+.check-custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.check-custom label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.check-custom input { width: 120px; }
+.check-custom input[type="datetime-local"] { width: 200px; }
+.verdict { border-left: 4px solid var(--muted); }
+.verdict h2 { margin: 0 0 6px; font-size: 18px; }
+.verdict ul { margin: 6px 0 0; padding-left: 18px; }
+.verdict li { margin: 3px 0; }
+.verdict-ok { border-left-color: var(--up); }
+.verdict-ok h2 { color: var(--up); }
+.verdict-warn { border-left-color: var(--warn); }
+.verdict-warn h2 { color: var(--warn); }
+.verdict-bad { border-left-color: var(--down); }
+.verdict-bad h2 { color: var(--down); }
+.check-rows tr.check-diff td { background: rgba(239, 83, 80, 0.06); }
+.tag.check-matched { color: var(--up); }
+.tag.check-live_only, .tag.check-backtest_only { color: var(--down); }
+.tag.check-bot_off { color: var(--muted); }
+.consistency .panel-head { display: flex; justify-content: space-between; align-items: center; }

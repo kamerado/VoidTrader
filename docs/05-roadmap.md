@@ -248,8 +248,8 @@ report. ✅ (5a), and do the same from the browser. ✅ (5b), and can check whet
 - ✅ (6a) Bot dashboard: status, P&L, equity, orders, logs, custom plots. State persistence + reconciliation on restart
 - ✅ (6b) **Public bot API** (REST + WS, Alpaca-style) so external bots in any language can trade the paper accounts
 - ✅ (6b) Webhook signal endpoint (TradingView-alert style)
-- (6c) Template bots: Grid and DCA (✅ 5c examples), Rebalance, TWAP
-- (6c) Backtest-vs-live consistency check: replay a bot's live period in the backtester and compare the fills
+- ✅ (6c) Template bots: Grid and DCA (5c examples), Rebalance, TWAP
+- ✅ (6c) Backtest-vs-live consistency check: replay a bot's live period in the backtester and compare the fills
 
 **6a as built:** a supervisor service (`bots` container) runs one child process per bot. The child holds the
 user code and talks to the supervisor over stdin/stdout only (no database or Redis access); the supervisor
@@ -263,6 +263,24 @@ other Alpaca clients work by changing the base URL, and a bot can later move to 
 test drives the real alpaca-py SDK against a running server. Webhooks accept TradingView-style JSON or a
 one-line text command at a secret URL. Both apply guardrails as a gate on each order (order count and size,
 and a daily loss limit after which only reducing orders pass).
+
+**6c as built:** every live run is recorded with the exact code, parameters, warm-up and session setting it
+ran (migration 0014). A check is a backtest run of kind "replay" (same queue, process isolation and report
+as any backtest) that starts from the bot account's cash and positions at the period's start, rebuilt from
+the ledger and fills, warms up on the same number of bars with orders ignored, and replays the period. Its
+fills are then grouped per order and matched to the bot's live orders (same symbol and side, first fills
+within one bar plus two minutes; closest pairs first). The report adds the side-by-side table, fill price
+differences in basis points, the P&L of each set valued at the same final prices, the account's live
+equity against the replay's, gaps when the bot wasn't running (orders there are "bot was off", not
+differences), and a verdict (consistent / mostly / different / no trades yet) with reasons and, when live
+fills are consistently worse, a suggested backtest spread. Templates: **Rebalance** (target weights,
+daily to quarterly, with a drift band; sells first, buys once they fill) and **TWAP** (a quantity or dollar
+amount in equal slices over a period, with an optional price limit, reported against the arrival price and
+the period's average).
+Replaying real live runs exposed three backtester edge cases, now fixed for every backtest: a bar that
+opened before the start but closes after it is part of the run; an order sent on the last close still fills
+on the ticks up to the end; and when several instruments get a quote at the same moment, handlers run after
+all of them (an order sent when the first fills is no longer checked against the others' stale quotes).
 
 **Done when:** the same SMA-cross code that was backtested runs live on paper for a week, unattended,
 and its fills are consistent with what the backtester would have produced for that week.

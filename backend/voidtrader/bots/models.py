@@ -101,3 +101,23 @@ class BotOrder(Base):
     )
     bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
     tag: Mapped[str | None] = mapped_column(String(64))
+
+
+class BotRun(Base):
+    """One stretch of a bot running live, with exactly the code and settings it ran.
+    The consistency check replays these in the backtester."""
+
+    __tablename__ = "bot_runs"
+    __table_args__ = (Index("ix_bot_runs_bot", "bot_id", "started_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    #: None while it runs (or if the bot service died: the next start closes it).
+    stopped_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    stop_reason: Mapped[str | None] = mapped_column(String(200))
+    code: Mapped[str] = mapped_column(Text)
+    class_name: Mapped[str | None] = mapped_column(String(80))
+    params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    warmup_bars: Mapped[int] = mapped_column(Integer, default=200)
+    extended_hours: Mapped[bool] = mapped_column(Boolean, default=False)

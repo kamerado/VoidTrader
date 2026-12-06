@@ -1,7 +1,7 @@
 """Imports every ORM model so ``Base.metadata`` is complete (used by Alembic and tests)."""
 
 from voidtrader.backtest.models import BacktestRun, StrategyCode
-from voidtrader.bots.models import Bot, BotLog, BotOrder, BotPlot
+from voidtrader.bots.models import Bot, BotLog, BotOrder, BotPlot, BotRun
 from voidtrader.broker.models import (
     Account,
     EquitySnapshot,
@@ -31,6 +31,7 @@ __all__ = [
     "BotLog",
     "BotOrder",
     "BotPlot",
+    "BotRun",
     "CorporateAction",
     "CorporateActionEntry",
     "EquitySnapshot",

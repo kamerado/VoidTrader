@@ -7,6 +7,7 @@ import { BacktestReportPage } from "./pages/BacktestReportPage";
 import { BotsPage } from "./pages/BotsPage";
 import { ConnectPage } from "./pages/ConnectPage";
 import { LiveBotPage } from "./pages/LiveBotPage";
+import { ConsistencyPage } from "./pages/ConsistencyPage";
 import { LiveBotsPage } from "./pages/LiveBotsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MarketsPage } from "./pages/MarketsPage";
@@ -40,6 +41,7 @@ export function App() {
         <Route path="/bots/:strategyId" element={<BotsPage />} />
         <Route path="/live" element={<LiveBotsPage />} />
         <Route path="/live/:botId" element={<LiveBotPage />} />
+        <Route path="/live/:botId/checks/:runId" element={<ConsistencyPage />} />
         <Route path="/connect" element={<ConnectPage />} />
         <Route path="*" element={<Navigate to="/trade" replace />} />
       </Route>
