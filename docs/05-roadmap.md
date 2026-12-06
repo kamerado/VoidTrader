@@ -218,14 +218,29 @@ Python, so only load strategies you trust.
   positions, log and warnings
 - **Compare** up to six runs: overlaid return curves and a metrics table with the better value highlighted
 
-### 5c: Optimisation and more examples
-- Parameter optimisation (grid / random) and **walk-forward** analysis (optimise on one window, test on the next),
-  with in-sample vs out-of-sample results shown side by side to expose overfitting
-- More example strategies: opening-range breakout, pairs trading, DCA, grid
-- Optional tick/quote history for intraday-sensitive strategies
+### 5c: Optimisation and more examples ✅
+- **Optimise** mode in the run form: tick parameters to vary (from / to / step for numbers, a list for text, both
+  values for booleans), search every combination or a random sample, rank by Sharpe, Sortino, Calmar, return,
+  CAGR, profit factor, expectancy or smallest drawdown, and skip results with too few trades. Up to 500
+  parameter sets and 2,000 backtests per optimisation
+- **Walk-forward analysis** (on by default): the period is cut into windows; each searches on an in-sample stretch
+  and tests the winner on the out-of-sample stretch right after it (rolling or anchored). The report shows each
+  window's in-sample vs out-of-sample result side by side, the out-of-sample curves chained into one equity
+  curve against the benchmark, and the walk-forward efficiency (out-of-sample ÷ in-sample return per year),
+  with a plain-language verdict on overfitting. Plain optimisations are labelled as in-sample
+- Report extras: a sensitivity heatmap (objective by two parameters) to tell a broad good region from a lucky
+  spike, every parameter set ranked, and **Backtest these parameters** for a full report of the winner
+- An optimisation is a run like any other (same queue, cancel, restart recovery; migration 0011). Its backtests
+  are spread over `VT_OPTIMIZE_WORKERS` processes (default 4): 21 one-hour backtests of two years of AAPL took 9
+  seconds. Canceling stops the workers too. Data is downloaded once up front so workers don't fetch the same
+  months, and the current month is kept in memory for five minutes instead of being refetched by every run
+- **Example strategies**: opening-range breakout (intraday, flat every night), pairs trading (KO/PEP z-score,
+  margin), dollar-cost averaging (weekly/monthly), grid trading (limit-order ladder); seven templates in all
+- *Deferred:* tick/quote history. The free data feeds don't provide historical quotes in a usable volume, and
+  the four-ticks-per-bar replay is adequate for the strategies above; it returns if a real need appears
 
 **Done when:** I write an SMA-cross bot, backtest it on 2 years of AAPL 5-min bars in under a minute, and get a full
-report. ✅ (5a), and do the same from the browser. ✅ (5b)
+report. ✅ (5a), and do the same from the browser. ✅ (5b), and can check whether its parameters are overfitted. ✅ (5c)
 
 ## Phase 6: Live paper bots
 - Sandboxed bot runner (separate processes, resource limits), bound to dedicated paper (sub-)accounts

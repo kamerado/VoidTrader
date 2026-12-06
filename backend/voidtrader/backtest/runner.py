@@ -19,6 +19,7 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import sys
 import time
 from collections.abc import Callable
@@ -32,9 +33,22 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from voidtrader.backtest.data import BarCache
-from voidtrader.backtest.engine import Backtester, BacktestSettings
+from voidtrader.backtest.engine import Backtester, BacktestSettings, Catalogue
 from voidtrader.backtest.loader import describe_error, load_strategy_source
 from voidtrader.backtest.models import BacktestRun, RunStatus
+from voidtrader.backtest.optimize import (
+    OptimizeError,
+    OptimizeSpec,
+    TrialsFailed,
+    default_workers,
+    inline_trials,
+    optimize,
+    pool_trials,
+    summary_of_optimization,
+    trial_count,
+    validate,
+    worker_pool,
+)
 from voidtrader.backtest.report import build_report, summary_of
 from voidtrader.broker.config import BrokerConfig
 from voidtrader.core.config import Settings
@@ -86,13 +100,50 @@ async def _update(
         return run
 
 
+async def _optimize(
+    maker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    registry: SourceRegistry,
+    run: BacktestRun,
+    workers: int,
+    on_progress: Callable[[float, str], None],
+) -> dict[str, Any]:
+    spec = OptimizeSpec.from_dict(run.spec or {})
+    validate(spec)
+    base = backtest_settings(run.settings, BrokerConfig.from_settings(settings))
+    cat = await Catalogue.load(maker)
+    cache = BarCache(settings.data_dir, registry)
+    on_progress(0.0, "loading data")
+    with contextlib.suppress(Exception):  # a broken strategy fails in the trials instead
+        strategy = load_strategy_source(run.code, run.class_name)(**run.params)
+        await Backtester(strategy, base, cache, catalogue=cat).prefetch()
+    workers = min(default_workers(workers), trial_count(spec))
+    if workers <= 1:
+        trials = inline_trials(run.code, run.class_name, base, cache, cat)
+        return await optimize(spec, dict(run.params), base, trials, progress=on_progress)
+    pool = worker_pool(workers, run.code, run.class_name, base, cat, settings.data_dir)
+    try:
+        return await optimize(
+            spec,
+            dict(run.params),
+            base,
+            pool_trials(pool),
+            concurrency=workers,
+            progress=on_progress,
+        )
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 async def execute_run(
     maker: async_sessionmaker[AsyncSession],
     settings: Settings,
     registry: SourceRegistry,
     run_id: str,
+    workers: int = 1,
 ) -> RunStatus:
-    """Run one queued backtest to completion, recording progress and the outcome."""
+    """Run one queued backtest or optimisation to completion, recording progress and the
+    outcome. ``workers``: processes an optimisation may spread its backtests over."""
     async with maker() as s:
         run = await s.get(BacktestRun, run_id)
         if run is None or run.status is not RunStatus.QUEUED:
@@ -100,34 +151,38 @@ async def execute_run(
         run.status, run.started_at, run.message = RunStatus.RUNNING, _now(), "loading data"
         run.progress = 0.0
         await s.commit()
-        code, class_name = run.code, run.class_name
-        params, raw = dict(run.params), dict(run.settings)
+        s.expunge(run)
 
-    state = {"progress": 0.0, "saved": -1.0}
+    state: dict[str, Any] = {"progress": 0.0, "message": "replaying", "saved": None}
 
-    def on_progress(frac: float) -> None:
-        state["progress"] = frac
+    def on_progress(frac: float, message: str = "replaying") -> None:
+        state["progress"], state["message"] = frac, message
 
     async def saver() -> None:
         while True:
             await asyncio.sleep(1.0)
-            if state["progress"] != state["saved"]:
-                state["saved"] = state["progress"]
-                await _update(maker, run_id, progress=state["progress"], message="replaying")
+            now = (state["progress"], state["message"])
+            if now != state["saved"]:
+                state["saved"] = now
+                await _update(maker, run_id, progress=now[0], message=now[1][:200])
 
     task = asyncio.create_task(saver())
     try:
-        cls = load_strategy_source(code, class_name)
-        strategy = cls(**params)
-        bt = Backtester(
-            strategy,
-            backtest_settings(raw, BrokerConfig.from_settings(settings)),
-            BarCache(settings.data_dir, registry),
-            refdata=maker,
-            progress=on_progress,
-        )
-        result = await bt.run()
-        report = build_report(result)
+        if run.kind == "optimize":
+            report = await _optimize(maker, settings, registry, run, workers, on_progress)
+            summary = summary_of_optimization(report)
+        else:
+            cls = load_strategy_source(run.code, run.class_name)
+            strategy = cls(**run.params)
+            bt = Backtester(
+                strategy,
+                backtest_settings(run.settings, BrokerConfig.from_settings(settings)),
+                BarCache(settings.data_dir, registry),
+                refdata=maker,
+                progress=on_progress,
+            )
+            report = build_report(await bt.run())
+            summary = summary_of(report)
         path = report_path(settings.data_dir, run_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -139,7 +194,12 @@ async def execute_run(
         )
         raise
     except Exception as exc:
-        message, line = describe_error(exc)
+        if isinstance(exc, TrialsFailed):
+            message, line = f"every backtest failed; the first error:\n{exc.message}", exc.line
+        elif isinstance(exc, OptimizeError):
+            message, line = str(exc), None
+        else:
+            message, line = describe_error(exc)
         log.info("backtest %s failed: %s", run_id, message.splitlines()[0])
         await _update(
             maker,
@@ -160,11 +220,20 @@ async def execute_run(
         run_id,
         status=RunStatus.DONE,
         progress=1.0,
-        summary=summary_of(report),
+        summary=summary,
         finished_at=_now(),
         message=None,
     )
     return RunStatus.DONE
+
+
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    """Kill a job process and, on POSIX, the worker processes it started."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        if sys.platform != "win32":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
 
 
 class BacktestRunner:
@@ -219,8 +288,7 @@ class BacktestRunner:
         for task in self.inline.values():
             task.cancel()
         for proc in self.procs.values():
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
+            _kill(proc)
         for w in self.workers:
             with contextlib.suppress(asyncio.CancelledError):
                 await w
@@ -239,8 +307,7 @@ class BacktestRunner:
                 await s.commit()
                 return True
         if (proc := self.procs.get(run_id)) is not None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
+            _kill(proc)
         elif (task := self.inline.get(run_id)) is not None:
             task.cancel()
         await _update(
@@ -301,6 +368,8 @@ class BacktestRunner:
             env=env,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
+            # Its own process group, so canceling also stops an optimisation's workers.
+            start_new_session=sys.platform != "win32",
         )
         self.procs[run_id] = proc
         _, err = await proc.communicate()

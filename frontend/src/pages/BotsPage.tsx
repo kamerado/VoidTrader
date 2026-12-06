@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
@@ -26,12 +27,24 @@ import {
   type BacktestRequest,
   type ClassInfo,
   type CodeInfo,
+  type OptimizeRequest,
   type ParamValue,
   type Run,
   type StrategyDetail,
   type Template,
 } from "../backtest";
 import type { EditorMarker } from "../components/CodeEditor";
+import {
+  buildSpace,
+  defaultVary,
+  optFromSpec,
+  OptimizeOptions,
+  planOptimization,
+  VaryFields,
+  varyFromSpec,
+  type OptState,
+  type Vary,
+} from "../components/OptimizeFields";
 import { useToast } from "../toast";
 
 const CodeEditor = lazy(() => import("../components/CodeEditor"));
@@ -287,6 +300,17 @@ function Workspace({
     },
     onError: (e) => notify("error", "Could not start the backtest", errorText(e)),
   });
+  const optimize = useMutation({
+    mutationFn: async (req: Omit<OptimizeRequest, "strategy_id">) => {
+      if (isDirty) await save.mutateAsync();
+      return bots.startOptimization({ ...req, strategy_id: strategy.id });
+    },
+    onSuccess: () => {
+      setShownError(null);
+      void qc.invalidateQueries({ queryKey: ["backtests"] });
+    },
+    onError: (e) => notify("error", "Could not start the optimisation", errorText(e)),
+  });
   const cancel = useMutation({
     mutationFn: (id: string) => bots.cancelRun(id),
     onSettled: () => qc.invalidateQueries({ queryKey: ["backtests"] }),
@@ -372,8 +396,9 @@ function Workspace({
           <RunForm
             info={info}
             last={runs.data?.[0]}
-            busy={run.isPending}
+            busy={run.isPending || optimize.isPending}
             onRun={(req) => run.mutate(req)}
+            onOptimize={(req) => optimize.mutate(req)}
           />
         )}
         <section className="panel runs-panel">
@@ -413,10 +438,17 @@ function useRunNotifications(runs: Run[] | undefined) {
     for (const r of runs ?? []) {
       const before = seen.current.get(r.id);
       if (before && isActive(before) && !isActive(r.status)) {
+        const what = r.kind === "optimize" ? "Optimisation" : "Backtest";
         if (r.status === "done")
-          notify("success", "Backtest finished", `Return ${pct(r.summary?.total_return)}`);
+          notify(
+            "success",
+            `${what} finished`,
+            r.kind === "optimize"
+              ? `${r.summary?.backtests ?? 0} backtests`
+              : `Return ${pct(r.summary?.total_return)}`,
+          );
         else if (r.status === "failed")
-          notify("error", "Backtest failed", (r.error ?? "").split("\n")[0]);
+          notify("error", `${what} failed`, (r.error ?? "").split("\n")[0]);
       }
       seen.current.set(r.id, r.status);
     }
@@ -427,18 +459,25 @@ function useRunNotifications(runs: Run[] | undefined) {
 
 type Bench = "auto" | "none" | "custom";
 
+type Mode = "backtest" | "optimize";
+
 function RunForm({
   info,
   last,
   busy,
   onRun,
+  onOptimize,
 }: {
   info: CodeInfo;
   last: Run | undefined;
   busy: boolean;
   onRun: (req: Omit<BacktestRequest, "strategy_id">) => void;
+  onOptimize: (req: Omit<OptimizeRequest, "strategy_id">) => void;
 }) {
   const s = last?.settings;
+  const [mode, setMode] = useState<Mode>(last?.kind === "optimize" ? "optimize" : "backtest");
+  const [vary, setVary] = useState<Record<string, Vary>>(() => varyFromSpec(last?.spec));
+  const [opt, setOpt] = useState<OptState>(() => optFromSpec(last?.spec));
   const [initialStart, initialEnd] = presetPeriod("1y");
   const [className, setClassName] = useState(last?.class_name ?? "");
   const [values, setValues] = useState<Record<string, string | boolean>>(() =>
@@ -468,14 +507,20 @@ function RunForm({
   const cls: ClassInfo | undefined =
     classes.find((c) => c.name === className) ?? (classes.length === 1 ? classes[0] : undefined);
 
+  const optimizing = mode === "optimize";
+  const varied = (name: string) => optimizing && Boolean(vary[name]?.on);
   const parsed: Record<string, ParamValue> = {};
   const bad: string[] = [];
   for (const p of cls?.params ?? []) {
+    if (varied(p.name)) continue;
     const raw = values[p.name] ?? (p.type === "bool" ? Boolean(p.default) : String(p.default));
     const v = parseParam(p, raw);
     if (v === null) bad.push(p.name);
     else parsed[p.name] = v;
   }
+  const { space, bad: badRanges } = buildSpace(optimizing ? (cls?.params ?? []) : [], vary);
+  const days = (Date.parse(end) - Date.parse(start)) / 86_400_000;
+  const plan = planOptimization(space, badRanges, opt, days);
   const cashNum = Number(cash);
   const spreadNum = Number(spread);
   const problem = info.error
@@ -492,12 +537,14 @@ function RunForm({
               ? "Starting cash must be above zero."
               : !(spreadNum >= 0)
                 ? "The spread can't be negative."
-                : null;
+                : optimizing
+                  ? plan.problem
+                  : null;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (problem || !cls) return;
-    onRun({
+    const req = {
       class_name: cls.name,
       params: changedParams(cls, parsed),
       start,
@@ -508,15 +555,42 @@ function RunForm({
       fill_model: fill,
       extended_hours: ext,
       benchmark: bench === "custom" ? benchSymbol.trim() || "auto" : bench,
+    };
+    if (!optimizing) return onRun(req);
+    onOptimize({
+      ...req,
+      space,
+      method: opt.method,
+      samples: Number(opt.samples),
+      objective: opt.objective,
+      min_trades: Number(opt.minTrades),
+      walk_forward: plan.walkForward,
     });
   };
 
   return (
     <form className="panel run-form" onSubmit={submit}>
       <header className="panel-head">
-        <h2>Run a backtest</h2>
+        <div className="seg" role="group" aria-label="What to run">
+          {(["backtest", "optimize"] as const).map((m) => (
+            <button
+              type="button"
+              key={m}
+              className={mode === m ? "on" : ""}
+              aria-pressed={mode === m}
+              onClick={() => setMode(m)}
+            >
+              {m === "backtest" ? "Backtest" : "Optimise"}
+            </button>
+          ))}
+        </div>
       </header>
       <div className="run-form-body">
+        {optimizing && (
+          <p className="muted small">
+            Tick the parameters to vary. Every combination is backtested and ranked.
+          </p>
+        )}
         {classes.length > 1 && (
           <label className="field">
             <span>Strategy class</span>
@@ -541,28 +615,74 @@ function RunForm({
               )}
             </legend>
             {cls.params.map((p) =>
-              p.type === "bool" ? (
-                <label key={p.name} className="check" title={p.help ?? undefined}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(values[p.name] ?? p.default)}
-                    onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.checked }))}
-                  />
-                  {p.name}
-                </label>
-              ) : (
-                <label key={p.name} className="field">
+              varied(p.name) ? (
+                <div key={p.name} className="field varied">
                   <span>
+                    <VaryToggle
+                      on
+                      name={p.name}
+                      onToggle={() =>
+                        setVary((v) => ({ ...v, [p.name]: { ...v[p.name]!, on: false } }))
+                      }
+                    />
+                    {p.name} <span className="muted">{p.type}</span>
+                  </span>
+                  <VaryFields
+                    p={p}
+                    vary={vary[p.name]!}
+                    onChange={(x) => setVary((v) => ({ ...v, [p.name]: x }))}
+                  />
+                  {p.help && <small className="muted">{p.help}</small>}
+                </div>
+              ) : p.type === "bool" ? (
+                <div key={p.name} className="check-row">
+                  {optimizing && (
+                    <VaryToggle
+                      on={false}
+                      name={p.name}
+                      onToggle={() =>
+                        setVary((v) => ({ ...v, [p.name]: defaultVary(p, p.default) }))
+                      }
+                    />
+                  )}
+                  <label className="check" title={p.help ?? undefined}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(values[p.name] ?? p.default)}
+                      onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.checked }))}
+                    />
+                    {p.name}
+                  </label>
+                </div>
+              ) : (
+                <ParamRow key={p.name} plain={optimizing}>
+                  <span>
+                    {optimizing && (
+                      <VaryToggle
+                        on={false}
+                        name={p.name}
+                        onToggle={() => {
+                          const current = parseParam(p, values[p.name] ?? String(p.default));
+                          setVary((v) => ({
+                            ...v,
+                            [p.name]: v[p.name]
+                              ? { ...v[p.name]!, on: true }
+                              : defaultVary(p, current ?? p.default),
+                          }));
+                        }}
+                      />
+                    )}
                     {p.name} <span className="muted">{p.type}</span>
                   </span>
                   <input
                     className={bad.includes(p.name) ? "invalid" : ""}
+                    aria-label={p.name}
                     value={String(values[p.name] ?? p.default)}
                     inputMode={p.type === "str" ? "text" : "decimal"}
                     onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.value }))}
                   />
                   {p.help && <small className="muted">{p.help}</small>}
-                </label>
+                </ParamRow>
               ),
             )}
           </fieldset>
@@ -681,12 +801,40 @@ function RunForm({
             benchmark: SPY for stocks, BTC for crypto.
           </p>
         </details>
+        {optimizing && <OptimizeOptions opt={opt} setOpt={setOpt} plan={plan} />}
         {problem && <p className="ticket-problem">{problem}</p>}
         <button className="btn-primary" disabled={busy || problem !== null}>
-          {busy ? "Starting…" : "Run backtest"}
+          {busy
+            ? "Starting…"
+            : optimizing
+              ? `Optimise (${plan.backtests.toLocaleString()} backtests)`
+              : "Run backtest"}
         </button>
       </div>
     </form>
+  );
+}
+
+/** A parameter's form row: a <label>, except in optimise mode, where the row also holds the
+ * "vary" checkbox and clicking the name must not toggle it. */
+function ParamRow({ plain, children }: { plain: boolean; children: ReactNode }) {
+  return plain ? (
+    <div className="field">{children}</div>
+  ) : (
+    <label className="field">{children}</label>
+  );
+}
+
+function VaryToggle({ on, name, onToggle }: { on: boolean; name: string; onToggle: () => void }) {
+  return (
+    <input
+      type="checkbox"
+      className="vary-toggle"
+      checked={on}
+      title={on ? "Stop varying" : "Vary this parameter"}
+      aria-label={`Vary ${name}`}
+      onChange={onToggle}
+    />
   );
 }
 
@@ -700,7 +848,9 @@ function StatusCell({ run }: { run: Run }) {
           <span style={{ width: `${Math.round(run.progress * 100)}%` }} />
         </div>
         <span className="muted small">
-          {run.message === "loading data" ? "loading data" : `${Math.round(run.progress * 100)}%`}
+          {run.message === "loading data"
+            ? "loading data"
+            : `${Math.round(run.progress * 100)}%${run.kind === "optimize" && run.message ? ` · ${run.message}` : ""}`}
         </span>
       </div>
     );
@@ -747,13 +897,26 @@ export function RunsTable({
                   <input
                     type="checkbox"
                     aria-label="Select for comparison"
-                    disabled={r.status !== "done"}
+                    title={r.kind === "optimize" ? "Optimisations can't be compared" : undefined}
+                    disabled={r.status !== "done" || r.kind === "optimize"}
                     checked={selected.includes(r.id)}
                     onChange={(e) => onSelect(r.id, e.target.checked)}
                   />
                 </td>
                 <td>
                   <Link to={`/bots/runs/${r.id}`}>{when(r.created_at)}</Link>
+                  {r.kind === "optimize" && (
+                    <span
+                      className="tag kind-tag"
+                      title={
+                        r.summary?.walk_forward
+                          ? "Optimisation: figures are the stitched out-of-sample results"
+                          : "Optimisation: figures are the best parameter set's (in-sample)"
+                      }
+                    >
+                      {r.summary?.walk_forward || r.spec?.walk_forward ? "walk-fwd" : "optimise"}
+                    </span>
+                  )}
                 </td>
                 <td>
                   <StatusCell run={r} />

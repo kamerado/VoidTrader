@@ -93,28 +93,68 @@ function useChart(build: (chart: IChartApi) => void, deps: unknown[]) {
 
 const PCT = { type: "custom" as const, formatter: (v: number) => `${(v * 100).toFixed(1)}%` };
 
-export function EquityChart({ report }: { report: Report }) {
+const NO_POINTS: Point[] = [];
+const NO_MARKERS: { time: string; text: string }[] = [];
+
+/** An equity curve (with an optional benchmark scaled to the same start) above its
+ * drawdown, plus optional labelled markers on the curve (e.g. walk-forward windows). */
+export function CurveChart({
+  equity,
+  drawdown,
+  benchmark = NO_POINTS,
+  benchmarkName = "benchmark",
+  markers = NO_MARKERS,
+}: {
+  equity: Point[];
+  drawdown: Point[];
+  benchmark?: Point[];
+  benchmarkName?: string;
+  markers?: { time: string; text: string }[];
+}) {
   const el = useChart(
     (chart) => {
-      if (report.benchmark_equity.length) {
+      if (benchmark.length) {
         chart
           .addSeries(LineSeries, {
             color: "#7d8696",
             lineWidth: 1,
-            title: String(report.settings.benchmark ?? "benchmark"),
+            title: benchmarkName,
             priceLineVisible: false,
             lastValueVisible: false,
           })
-          .setData(lineData(report.benchmark_equity));
+          .setData(lineData(benchmark));
       }
-      chart
-        .addSeries(LineSeries, {
-          color: "#4f8cff",
-          lineWidth: 2,
-          title: "strategy",
-          priceFormat: { type: "price", precision: 0, minMove: 1 },
-        })
-        .setData(lineData(report.equity));
+      const line = chart.addSeries(LineSeries, {
+        color: "#4f8cff",
+        lineWidth: 2,
+        title: "strategy",
+        priceFormat: { type: "price", precision: 0, minMove: 1 },
+      });
+      const data = lineData(equity);
+      line.setData(data);
+      if (markers.length && data.length) {
+        // Each marker sits on the first point at or after its time.
+        const times = data.map((d) => d.time as number);
+        createSeriesMarkers(
+          line,
+          markers.flatMap((m) => {
+            const t = toTime(m.time);
+            const i = times.findIndex((x) => x >= t);
+            return i < 0
+              ? []
+              : [
+                  {
+                    time: times[i] as UTCTimestamp,
+                    position: "aboveBar" as const,
+                    shape: "square" as const,
+                    color: "#c792ea",
+                    text: m.text,
+                    size: 0.5,
+                  },
+                ];
+          }),
+        );
+      }
       chart
         .addSeries(
           AreaSeries,
@@ -129,12 +169,23 @@ export function EquityChart({ report }: { report: Report }) {
           },
           1,
         )
-        .setData(lineData(report.drawdown));
+        .setData(lineData(drawdown));
       chart.panes()[1]?.setHeight(110);
     },
-    [report],
+    [equity, drawdown, benchmark, benchmarkName, markers],
   );
   return <div ref={el} className="bt-chart bt-chart-tall" />;
+}
+
+export function EquityChart({ report }: { report: Report }) {
+  return (
+    <CurveChart
+      equity={report.equity}
+      drawdown={report.drawdown}
+      benchmark={report.benchmark_equity}
+      benchmarkName={String(report.settings.benchmark ?? "benchmark")}
+    />
+  );
 }
 
 export function PriceChart({ report }: { report: Report }) {

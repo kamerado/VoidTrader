@@ -19,6 +19,7 @@ never at a price the bot could not have traded at (no look-ahead).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import time
@@ -200,6 +201,7 @@ class Backtester:
         cache: BarCache,
         refdata: async_sessionmaker[AsyncSession] | None = None,
         progress: Callable[[float], None] | None = None,
+        catalogue: Catalogue | None = None,
     ) -> None:
         self.strategy = strategy
         self.settings = settings
@@ -222,7 +224,8 @@ class Backtester:
         self.clock = SimClock(s.start)
         self.half_spread = s.spread_bps / 20_000
 
-        self.catalogue: Catalogue | None = None
+        #: Instruments loaded up front (an optimisation shares one across its trials).
+        self.catalogue: Catalogue | None = catalogue
         self.infos: dict[str, InstrumentInfo] = {}
         self.rows: dict[str, dict[str, Any]] = {}
         self.iid: dict[str, str] = {}
@@ -470,8 +473,24 @@ class Backtester:
             elapsed=time.perf_counter() - started,
         )
 
+    async def prefetch(self) -> None:
+        """Download (and cache on disk) the bars this run needs, without running it. An
+        optimisation calls this once before its worker processes start, so they don't
+        all download the same months at the same time."""
+        if self.catalogue is None:
+            if self.refdata is None:
+                return
+            self.catalogue = await Catalogue.load(self.refdata)
+        self.strategy.bind(self)
+        self.strategy.initialize()
+        s = self.settings
+        for sym, tf in self.subs:
+            with contextlib.suppress(DataUnavailable):
+                await self.cache.load(sym, self.infos[sym].exchange, tf, s.start, s.end)
+        await self._load_benchmark()
+
     async def _setup_refdata(self) -> None:
-        if self.refdata is None:
+        if self.catalogue is None and self.refdata is None:
             from voidtrader.refdata.seed import seed
 
             async with self.maker() as s:
@@ -479,7 +498,9 @@ class Backtester:
             self.catalogue = await Catalogue.load(self.maker)
             self._own_catalogue = True
             return
-        self.catalogue = await Catalogue.load(self.refdata)
+        if self.catalogue is None:
+            assert self.refdata is not None
+            self.catalogue = await Catalogue.load(self.refdata)
         self._own_catalogue = False
         async with self.maker() as s:
             s.add_all(Exchange(**row) for row in self.catalogue.exchanges)

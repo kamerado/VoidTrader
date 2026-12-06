@@ -549,3 +549,35 @@ input.invalid { border-color: var(--down); }
   .bots-side { position: static; }
   .log-line { grid-template-columns: 1fr; gap: 0; }
 }
+
+/* ---- Phase 5c: optimisation */
+.run-form .panel-head .seg { flex: 1; }
+.vary-toggle { margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent); cursor: pointer; }
+.field.varied > span:first-child { color: var(--accent); }
+.field > span:has(> .vary-toggle) { justify-content: flex-start; }
+.field > span:has(> .vary-toggle) > .muted { margin-left: auto; }
+.vary-range { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.vary-range input { width: 100%; min-width: 0; }
+.check-row { display: flex; align-items: center; }
+.optimize-options select { width: 100%; }
+.optimize-options p { margin: 0; }
+.opt-plan { margin: 0; color: var(--text); }
+.tag.kind-tag { margin-left: 6px; color: #c792ea; }
+.best-params { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.best-params p { margin: 2px 0 0; }
+.params-line { font-family: var(--mono); font-size: 15px; color: var(--text); }
+.inline-field { display: flex; align-items: center; gap: 6px; }
+.inline-field select { font-size: 12px; padding: 3px 6px; }
+.is-oos-bars { width: 100%; max-height: 170px; display: block; padding: 0 12px 6px; }
+.is-oos-bars .zero { stroke: var(--border); }
+.is-oos-bars .axis { fill: var(--muted); font-size: 10px; font-family: var(--mono); }
+.is-oos-bars .bar-is { fill: #7d8696; }
+.is-oos-bars .bar-oos { fill: var(--accent); }
+.sensitivity { padding: 0 0 8px; }
+.sensitivity-head { display: flex; align-items: center; gap: 6px; padding: 0 12px 6px; flex-wrap: wrap; }
+.sensitivity-head select { font-size: 12px; padding: 2px 6px; }
+.sens-map td { min-width: 56px; white-space: nowrap; }
+.sens-map thead th:first-child { text-align: left; white-space: nowrap; }
+.grid.trials td, .grid.trials th, .grid.wf-table td, .grid.wf-table th { padding: 6px 8px; }
+.grid.trials tr.best-row td { background: color-mix(in srgb, var(--up) 12%, transparent); }
+.pager { display: flex; gap: 12px; align-items: center; justify-content: center; padding: 8px; }

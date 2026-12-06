@@ -20,6 +20,7 @@ import {
   type Run,
 } from "../backtest";
 import { EquityChart, PlotsChart, PriceChart } from "../components/BacktestCharts";
+import { OptimizationResults } from "./OptimizationReport";
 import { useToast } from "../toast";
 
 type Fmt = "pct" | "share" | "num" | "usd" | "int" | "days" | "hours";
@@ -125,7 +126,7 @@ function RunView({ run }: { run: Run }) {
   const report = useQuery({
     queryKey: botKeys.report(run.id),
     queryFn: ({ signal }) => bots.report(run.id, signal),
-    enabled: run.status === "done",
+    enabled: run.status === "done" && run.kind !== "optimize",
     staleTime: Infinity,
   });
   const cancel = useMutation({
@@ -140,6 +141,8 @@ function RunView({ run }: { run: Run }) {
     },
     onError: (e) => notify("error", "Could not delete", String(e)),
   });
+  const optimizing = run.kind === "optimize";
+  const what = optimizing ? "optimisation" : "backtest";
   const editLink = run.strategy_id
     ? `/bots/${run.strategy_id}${run.error_line ? `?line=${run.error_line}` : ""}`
     : null;
@@ -154,7 +157,8 @@ function RunView({ run }: { run: Run }) {
             </Link>
           </p>
           <h1>
-            {run.class_name ?? run.strategy_name}{" "}
+            {run.class_name ?? run.strategy_name}
+            {optimizing && <span className="muted"> optimisation</span>}{" "}
             <span className={`tag run-${run.status}`}>{run.status}</span>
           </h1>
           <p className="muted small">
@@ -177,7 +181,7 @@ function RunView({ run }: { run: Run }) {
             <button
               className="btn-ghost"
               onClick={() => {
-                if (window.confirm("Delete this backtest and its report?")) remove.mutate();
+                if (window.confirm(`Delete this ${what} and its report?`)) remove.mutate();
               }}
             >
               Delete
@@ -193,7 +197,9 @@ function RunView({ run }: { run: Run }) {
               ? "Waiting for a free slot…"
               : run.message === "loading data"
                 ? "Loading price data (the first run of a period downloads it)…"
-                : `Replaying bars… ${Math.round(run.progress * 100)}%`}
+                : optimizing
+                  ? `Optimising… ${Math.round(run.progress * 100)}%${run.message ? ` · ${run.message}` : ""}`
+                  : `Replaying bars… ${Math.round(run.progress * 100)}%`}
           </p>
           <div className="alloc-bar">
             <span style={{ width: `${Math.round(run.progress * 100)}%` }} />
@@ -203,18 +209,19 @@ function RunView({ run }: { run: Run }) {
       {run.status === "failed" && (
         <div className="panel pad">
           <p className="error">
-            The backtest failed{run.error_line ? ` on line ${run.error_line}` : ""}.
+            The {what} failed{run.error_line ? ` on line ${run.error_line}` : ""}.
           </p>
           <pre className="error-trace">{run.error}</pre>
           {editLink && <Link to={editLink}>Show it in the editor</Link>}
         </div>
       )}
       {run.status === "canceled" && (
-        <div className="panel pad muted">This backtest was canceled.</div>
+        <div className="panel pad muted">This {what} was canceled.</div>
       )}
       {run.status === "done" && report.isPending && <p className="muted">Loading the report…</p>}
       {report.error && <p className="error">{String(report.error)}</p>}
-      {report.data && <ReportBody report={report.data} />}
+      {optimizing && <OptimizationResults run={run} />}
+      {report.data && !optimizing && <ReportBody report={report.data} />}
     </section>
   );
 }

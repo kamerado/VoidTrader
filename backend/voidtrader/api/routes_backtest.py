@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+import math
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -12,8 +13,17 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from voidtrader.api.deps import SessionDep, require_api_key
-from voidtrader.backtest.introspect import inspect_code
+from voidtrader.backtest.introspect import ParamInfo, inspect_code
 from voidtrader.backtest.models import BacktestRun, RunStatus, StrategyCode
+from voidtrader.backtest.optimize import (
+    MAX_FOLDS,
+    MAX_TRIALS,
+    OptimizeError,
+    OptimizeSpec,
+    WalkForward,
+    validate,
+    windows,
+)
 from voidtrader.backtest.runner import BacktestRunner, report_path
 
 router = APIRouter(dependencies=[Depends(require_api_key)], tags=["backtests"])
@@ -87,15 +97,34 @@ class BacktestIn(BaseModel):
         return self
 
 
+class WalkForwardIn(BaseModel):
+    folds: int = Field(default=4, ge=1, le=MAX_FOLDS)
+    ratio: float = Field(default=3.0, ge=0.25, le=20)
+    anchored: bool = False
+
+
+class OptimizeIn(BacktestIn):
+    #: Values to try per varied parameter; the other parameters keep ``params``.
+    space: dict[str, list[Any]] = Field(min_length=1, max_length=8)
+    method: Literal["grid", "random"] = "grid"
+    samples: int = Field(default=50, ge=1, le=MAX_TRIALS)
+    objective: str = "sharpe"
+    min_trades: int = Field(default=5, ge=0, le=10_000)
+    seed: int = 0
+    walk_forward: WalkForwardIn | None = None
+
+
 class RunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    kind: str
     strategy_id: str | None
     strategy_name: str
     class_name: str | None
     params: dict[str, Any]
     settings: dict[str, Any]
+    spec: dict[str, Any] | None
     status: RunStatus
     progress: float
     message: str | None
@@ -262,9 +291,33 @@ async def list_backtests(
     return list((await session.execute(stmt)).scalars())
 
 
-@router.post("/backtests", response_model=RunDetail, status_code=status.HTTP_201_CREATED)
-async def create_backtest(body: BacktestIn, request: Request, session: SessionDep) -> BacktestRun:
-    runner = _runner(request)
+def _cast_value(name: str, typ: str, v: Any) -> Any:
+    bad = HTTPException(
+        status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name}: {v!r} is not a valid {typ}"
+    )
+    if typ == "bool":
+        if isinstance(v, bool):
+            return v
+        raise bad
+    if isinstance(v, bool):
+        raise bad
+    if typ == "int":
+        if isinstance(v, int) or (isinstance(v, float) and v.is_integer()):
+            return int(v)
+        raise bad
+    if typ == "float":
+        if isinstance(v, int | float) and math.isfinite(v):
+            return float(v)
+        raise bad
+    if isinstance(v, str) and v.strip():
+        return v.strip()
+    raise bad
+
+
+async def _prepare(
+    body: BacktestIn, session: SessionDep
+) -> tuple[StrategyCode, str, dict[str, ParamInfo]]:
+    """Check the strategy compiles and the parameters exist; pick the class."""
     strat = await _strategy(session, body.strategy_id)
     info = inspect_code(strat.code)
     if info.error is not None and not info.classes:
@@ -281,34 +334,103 @@ async def create_backtest(body: BacktestIn, request: Request, session: SessionDe
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"choose a strategy class ({', '.join(names)})",
         )
-    declared = {p.name for c in info.classes if c.name == class_name for p in c.params}
-    unknown = sorted(set(body.params) - declared)
+    declared = {p.name: p for c in info.classes if c.name == class_name for p in c.params}
+    unknown = sorted(set(body.params) - set(declared))
     if unknown:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"unknown parameter(s): {', '.join(unknown)}"
         )
+    assert class_name is not None
+    return strat, class_name, declared
+
+
+def _run_settings(body: BacktestIn) -> dict[str, Any]:
+    return {
+        "start": body.start.isoformat(),
+        "end": body.end.isoformat(),
+        "cash": str(body.cash),
+        "margin": body.margin,
+        "spread_bps": body.spread_bps,
+        "fill_model": body.fill_model,
+        "extended_hours": body.extended_hours,
+        "benchmark": _benchmark(body.benchmark),
+    }
+
+
+async def _queue(run: BacktestRun, request: Request, session: SessionDep) -> BacktestRun:
+    session.add(run)
+    await session.commit()
+    _runner(request).submit(run.id)
+    return run
+
+
+@router.post("/backtests", response_model=RunDetail, status_code=status.HTTP_201_CREATED)
+async def create_backtest(body: BacktestIn, request: Request, session: SessionDep) -> BacktestRun:
+    _runner(request)
+    strat, class_name, _ = await _prepare(body, session)
     run = BacktestRun(
         strategy_id=strat.id,
         strategy_name=strat.name,
         class_name=class_name,
         code=strat.code,
         params=body.params,
-        settings={
-            "start": body.start.isoformat(),
-            "end": body.end.isoformat(),
-            "cash": str(body.cash),
-            "margin": body.margin,
-            "spread_bps": body.spread_bps,
-            "fill_model": body.fill_model,
-            "extended_hours": body.extended_hours,
-            "benchmark": _benchmark(body.benchmark),
-        },
+        settings=_run_settings(body),
         status=RunStatus.QUEUED,
     )
-    session.add(run)
-    await session.commit()
-    runner.submit(run.id)
-    return run
+    return await _queue(run, request, session)
+
+
+@router.post("/optimizations", response_model=RunDetail, status_code=status.HTTP_201_CREATED)
+async def create_optimization(
+    body: OptimizeIn, request: Request, session: SessionDep
+) -> BacktestRun:
+    """Backtest every combination of the given parameter values (or a random sample of
+    them), optionally walk-forward. One run in the list; its report ranks the results."""
+    _runner(request)
+    strat, class_name, declared = await _prepare(body, session)
+    space: dict[str, list[Any]] = {}
+    for name, values in body.space.items():
+        if name not in declared:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, f"unknown parameter {name!r}"
+            )
+        if not 1 <= len(values) <= 200:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name}: give 1 to 200 values"
+            )
+        space[name] = [_cast_value(name, declared[name].type, v) for v in values]
+    spec = OptimizeSpec(
+        space=space,
+        method=body.method,
+        samples=body.samples,
+        objective=body.objective,
+        min_trades=body.min_trades,
+        seed=body.seed,
+        walk_forward=None
+        if body.walk_forward is None
+        else WalkForward(**body.walk_forward.model_dump()),
+    )
+    try:
+        validate(spec)
+        windows(
+            datetime.combine(body.start, datetime.min.time(), UTC),
+            datetime.combine(body.end, datetime.min.time(), UTC),
+            spec.walk_forward,
+        )
+    except OptimizeError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    run = BacktestRun(
+        strategy_id=strat.id,
+        strategy_name=strat.name,
+        class_name=class_name,
+        kind="optimize",
+        code=strat.code,
+        params={k: v for k, v in body.params.items() if k not in space},
+        settings=_run_settings(body),
+        spec=spec.to_dict(),
+        status=RunStatus.QUEUED,
+    )
+    return await _queue(run, request, session)
 
 
 @router.get("/backtests/{run_id}", response_model=RunDetail)

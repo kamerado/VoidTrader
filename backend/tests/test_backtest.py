@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from voidtrader.backtest import data
 from voidtrader.backtest.data import BarCache, months
 from voidtrader.backtest.engine import Backtester, BacktestResult, BacktestSettings, FillRecord
 from voidtrader.backtest.metrics import compute, drawdown, round_trips
@@ -113,7 +114,7 @@ def test_months() -> None:
     assert got == [(2025, 11), (2025, 12), (2026, 1)]
 
 
-async def test_bar_cache_keeps_finished_months(tmp_path) -> None:
+async def test_bar_cache_keeps_finished_months(tmp_path, monkeypatch) -> None:
     src = WalkSource()
     clock = SimClock(datetime(2026, 3, 15, tzinfo=UTC))
     cache = BarCache(tmp_path, SourceRegistry([src]), clock)
@@ -124,7 +125,11 @@ async def test_bar_cache_keeps_finished_months(tmp_path) -> None:
     assert cache.path("walk", "BTC-USD", Timeframe.H1, 2026, 2).exists()
     assert not cache.path("walk", "BTC-USD", Timeframe.H1, 2026, 3).exists()  # still running
     again = await cache.load("BTC-USD", "COINBASE", Timeframe.H1, start, end)
-    assert src.calls == 4  # only the current month is fetched again
+    assert src.calls == 3  # the current month was fetched moments ago: kept in memory
+    assert again.equals(df)
+    monkeypatch.setattr(data, "RECENT_TTL", 0.0)
+    again = await cache.load("BTC-USD", "COINBASE", Timeframe.H1, start, end)
+    assert src.calls == 4  # once that expires, only the current month is fetched again
     assert again.equals(df)
 
 

@@ -13,7 +13,9 @@ loads in milliseconds, so repeated backtests don't touch the network.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -73,6 +75,12 @@ def _safe(symbol: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
 
 
+#: The current (unfinished) month of each series, kept in memory for a few minutes so the
+#: trials of an optimisation don't download it again for every run.
+_RECENT: dict[Path, tuple[float, pl.DataFrame]] = {}
+RECENT_TTL = 300.0
+
+
 class BarCache:
     def __init__(self, root: Path, registry: SourceRegistry | None, clock: Clock | None = None):
         self.root = root
@@ -98,6 +106,10 @@ class BarCache:
             if complete and path.exists():
                 frames.append(pl.read_parquet(path))
                 continue
+            recent = _RECENT.get(path)
+            if not complete and recent is not None and time.monotonic() - recent[0] < RECENT_TTL:
+                frames.append(recent[1])
+                continue
             if src is None:
                 raise DataUnavailable(f"no market-data source for {symbol} ({exchange_code})")
             bars = await src.fetch_bars(symbol, tf, lo, min(hi, now))
@@ -114,8 +126,13 @@ class BarCache:
                 schema=SCHEMA,
             )
             if complete:
+                # Write then rename: several backtests may fetch the same month at once.
                 path.parent.mkdir(parents=True, exist_ok=True)
-                df.write_parquet(path)
+                tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+                df.write_parquet(tmp)
+                os.replace(tmp, path)
+            else:
+                _RECENT[path] = (time.monotonic(), df)
             frames.append(df)
         if not frames:
             return pl.DataFrame(schema=SCHEMA)

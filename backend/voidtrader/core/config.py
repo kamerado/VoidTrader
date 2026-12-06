@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     backtest_isolation: Literal["process", "inline"] = "process"
     #: How many backtests may run at the same time (each uses one CPU core).
     backtest_max_concurrent: int = 2
+    #: Worker processes an optimisation spreads its backtests over (each uses one core;
+    #: 1 = run them one after another in the job's own process).
+    optimize_workers: int = 4
 
     # Market data — crypto (Coinbase, public, no key)
     coinbase_ws_url: str = "wss://ws-feed.exchange.coinbase.com"

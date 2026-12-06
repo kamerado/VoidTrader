@@ -45,10 +45,14 @@ class BacktestRun(Base):
     )
     strategy_name: Mapped[str] = mapped_column(String(80))
     class_name: Mapped[str | None] = mapped_column(String(80))
+    #: "backtest" (one run) or "optimize" (many runs over a parameter space).
+    kind: Mapped[str] = mapped_column(String(16), default="backtest")
     code: Mapped[str] = mapped_column(Text)
     params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     #: start, end, cash, margin, spread_bps, fill_model, extended_hours, benchmark
     settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    #: Optimisations: the parameter space, method, objective and walk-forward setup.
+    spec: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     status: Mapped[RunStatus] = mapped_column(
         Enum(
             RunStatus,

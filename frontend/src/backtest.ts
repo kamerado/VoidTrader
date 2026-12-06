@@ -46,6 +46,14 @@ export interface Template {
 export type RunStatus = "queued" | "running" | "done" | "failed" | "canceled";
 
 export interface RunSummary {
+  /** Optimisations only: "optimize", what was ranked and what won. */
+  kind?: "optimize";
+  objective?: string;
+  backtests?: number;
+  walk_forward?: boolean;
+  efficiency?: number | null;
+  best_params?: Record<string, ParamValue> | null;
+  best_score?: number | null;
   total_return: number | null;
   cagr: number | null;
   sharpe: number | null;
@@ -72,8 +80,28 @@ export interface RunSettings {
   benchmark: string;
 }
 
+export type RunKind = "backtest" | "optimize";
+
+export interface WalkForwardSpec {
+  folds: number;
+  ratio: number;
+  anchored: boolean;
+}
+
+export interface OptimizeSpec {
+  space: Record<string, ParamValue[]>;
+  method: "grid" | "random";
+  samples: number;
+  objective: string;
+  min_trades: number;
+  seed: number;
+  walk_forward: WalkForwardSpec | null;
+}
+
 export interface Run {
   id: string;
+  kind: RunKind;
+  spec: OptimizeSpec | null;
   strategy_id: string | null;
   strategy_name: string;
   class_name: string | null;
@@ -103,6 +131,15 @@ export interface BacktestRequest {
   fill_model: "full" | "size_limited";
   extended_hours: boolean;
   benchmark: string;
+}
+
+export interface OptimizeRequest extends BacktestRequest {
+  space: Record<string, ParamValue[]>;
+  method: "grid" | "random";
+  samples: number;
+  objective: string;
+  min_trades: number;
+  walk_forward: WalkForwardSpec | null;
 }
 
 export type Point = [string, number | null];
@@ -158,6 +195,69 @@ export interface Report {
   run: { bars: number; ticks: number; seconds: number };
 }
 
+export interface TrialMetrics {
+  total_return: number | null;
+  cagr: number | null;
+  sharpe: number | null;
+  sortino: number | null;
+  calmar: number | null;
+  max_drawdown: number | null;
+  volatility: number | null;
+  trades: number;
+  win_rate: number | null;
+  profit_factor: number | null;
+  expectancy: number | null;
+  time_in_market: number | null;
+  fees: number | null;
+  end_value: number | null;
+  benchmark_return: number | null;
+}
+
+export interface Trial {
+  params: Record<string, ParamValue>;
+  /** Empty when the backtest failed. */
+  metrics: Partial<TrialMetrics>;
+  score: number | null;
+  error: string | null;
+}
+
+export interface Fold {
+  is_start: string;
+  is_end: string;
+  oos_start: string | null;
+  oos_end: string | null;
+  trials: Trial[];
+  best_params: Record<string, ParamValue> | null;
+  is_score: number | null;
+  is_metrics: Partial<TrialMetrics> | null;
+  oos_score: number | null;
+  oos_metrics: Partial<TrialMetrics> | null;
+  note: string | null;
+}
+
+export interface OptimizationReport {
+  version: number;
+  kind: "optimize";
+  objective: string;
+  objective_label: string;
+  spec: OptimizeSpec;
+  varied: string[];
+  base_params: Record<string, ParamValue>;
+  settings: Record<string, unknown>;
+  folds: Fold[];
+  oos: {
+    metrics: Partial<TrialMetrics>;
+    score: number | null;
+    efficiency: number | null;
+    equity: Point[];
+    benchmark_equity: Point[];
+    benchmark: string | null;
+  } | null;
+  warnings: string[];
+  run: { backtests: number; failed: number; seconds: number; workers: number };
+  first_error?: { message: string; line: number | null };
+}
+
 export const bots = {
   templates: (signal?: AbortSignal) => apiFetch<Template[]>("/strategy-templates", { signal }),
   strategies: (signal?: AbortSignal) => apiFetch<StrategySummary[]>("/strategies", { signal }),
@@ -175,7 +275,11 @@ export const bots = {
   run: (id: string, signal?: AbortSignal) => apiFetch<Run>(`/backtests/${id}`, { signal }),
   report: (id: string, signal?: AbortSignal) =>
     apiFetch<Report>(`/backtests/${id}/report`, { signal }),
+  optimizationReport: (id: string, signal?: AbortSignal) =>
+    apiFetch<OptimizationReport>(`/backtests/${id}/report`, { signal }),
   startRun: (req: BacktestRequest) => apiFetch<Run>("/backtests", { method: "POST", body: req }),
+  startOptimization: (req: OptimizeRequest) =>
+    apiFetch<Run>("/optimizations", { method: "POST", body: req }),
   cancelRun: (id: string) => apiFetch<Run>(`/backtests/${id}/cancel`, { method: "POST" }),
   deleteRun: (id: string) => apiFetch<void>(`/backtests/${id}`, { method: "DELETE" }),
 };
@@ -325,10 +429,110 @@ export function duration(from: string | null, to: string | null): string {
   return `${(h / 24).toFixed(1)}d`;
 }
 
-/** Short description of a run's setup: "AAPL 5m · 2024-12-01 → 2026-12-01 · fast=10". */
-export function runLabel(run: Pick<Run, "params" | "settings">): string {
+/** Short description of a run's setup: "2024-12-01 → 2026-12-01 · fast=10". Optimisations
+ * name what they varied: "… · vary fast, slow (12 sets, walk-forward ×4)". */
+export function runLabel(
+  run: Pick<Run, "params" | "settings"> & Partial<Pick<Run, "spec">>,
+): string {
   const p = Object.entries(run.params)
     .map(([k, v]) => `${k}=${String(v)}`)
     .join(", ");
-  return `${run.settings.start} → ${run.settings.end}${p ? ` · ${p}` : ""}`;
+  let out = `${run.settings.start} → ${run.settings.end}${p ? ` · ${p}` : ""}`;
+  const spec = run.spec;
+  if (spec) {
+    const sets =
+      spec.method === "grid"
+        ? comboCount(spec.space)
+        : Math.min(comboCount(spec.space), spec.samples);
+    const wf = spec.walk_forward ? `, walk-forward ×${spec.walk_forward.folds}` : "";
+    out += ` · vary ${Object.keys(spec.space).join(", ")} (${sets} sets${wf})`;
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ optimisation
+
+/** What an optimisation can rank by (higher is better for each). */
+export const OBJECTIVES: [key: string, label: string, help: string][] = [
+  ["sharpe", "Sharpe ratio", "Return per unit of volatility: rewards steady gains"],
+  ["sortino", "Sortino ratio", "Like Sharpe, but only downside swings count against it"],
+  ["calmar", "Calmar ratio", "Yearly return divided by the worst drawdown"],
+  ["total_return", "Total return", "Plain profit; ignores how bumpy the ride was"],
+  ["cagr", "Return per year", "Compound annual growth rate"],
+  ["profit_factor", "Profit factor", "Gross profit ÷ gross loss"],
+  ["expectancy", "Expectancy", "Average profit per trade"],
+  ["max_drawdown", "Smallest drawdown", "The least painful fall from a peak"],
+];
+
+export function objectiveLabel(key: string): string {
+  return OBJECTIVES.find((o) => o[0] === key)?.[1] ?? key;
+}
+
+export const MAX_TRIALS = 500;
+export const MAX_BACKTESTS = 2000;
+
+export function comboCount(space: Record<string, unknown[]>): number {
+  const sizes = Object.values(space).map((v) => v.length);
+  return sizes.length ? sizes.reduce((a, b) => a * b, 1) : 0;
+}
+
+/** from, from+step, … up to ``to`` (inclusive), rounded so 0.1 steps don't drift. Null when
+ * the range is invalid or has more than ``max`` values. */
+export function rangeValues(
+  type: "int" | "float",
+  from: string,
+  to: string,
+  step: string,
+  max = 200,
+): number[] | null {
+  const a = Number(from);
+  const b = Number(to);
+  const d = Number(step);
+  if (![a, b, d].every(Number.isFinite) || from.trim() === "" || to.trim() === "") return null;
+  if (type === "int" && ![a, b, d].every(Number.isInteger)) return null;
+  if (b < a) return null;
+  if (a === b) return [a];
+  if (!(d > 0)) return null;
+  const n = Math.floor((b - a) / d + 1e-9) + 1;
+  if (n > max) return null;
+  const decimals = Math.max(...[from, step].map((x) => (x.split(".")[1] ?? "").length));
+  return Array.from({ length: n }, (_, i) => Number((a + i * d).toFixed(decimals)));
+}
+
+/** Comma-separated values for a text parameter ("AAPL, MSFT"). */
+export function listValues(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/** The best trial first; unranked ones (too few trades, failed) last. */
+export function rankTrials(trials: Trial[]): Trial[] {
+  return [...trials].sort((a, b) => {
+    if (a.score === null || b.score === null)
+      return a.score === null ? (b.score === null ? 0 : 1) : -1;
+    return b.score - a.score;
+  });
+}
+
+export function paramText(params: Record<string, ParamValue> | null | undefined): string {
+  if (!params) return "—";
+  return Object.entries(params)
+    .map(([k, v]) => `${k}=${String(v)}`)
+    .join(", ");
+}
+
+/** Drawdown (negative fractions) of an equity curve. */
+export function drawdownOf(points: Point[]): Point[] {
+  let peak = -Infinity;
+  return points.map(([t, v]) => {
+    if (v === null) return [t, null];
+    peak = Math.max(peak, v);
+    return [t, peak > 0 ? v / peak - 1 : 0];
+  });
 }

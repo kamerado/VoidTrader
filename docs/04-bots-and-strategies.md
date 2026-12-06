@@ -191,9 +191,28 @@ to the tick).
 - **Webhook signals**: accept TradingView-style alert webhooks (`{"symbol":"AAPL","action":"buy","qty":10}`),
   as real traders use them to bridge Pine Script to brokers.
 
-### 5.5 Optimisation
-Grid/random search over parameters → **walk-forward** analysis (optimise on window N, test on N+1, roll),
-results shown as a heatmap with out-of-sample performance next to in-sample results.
+### 5.5 Optimisation (Phase 5c)
+Grid or random search over parameters, then **walk-forward** analysis: optimise on window N, test on N+1, roll.
+Results are shown as a heatmap, with out-of-sample performance next to in-sample results.
+
+- **Search space.** The values to try per parameter (from/to/step, a list, or both booleans); the rest keep
+  their base value. *Grid* tries every combination (at most 500); *random* draws `samples` of them, with a fixed
+  seed so the same request gives the same sets.
+- **Objective.** One metric to maximise: Sharpe (default), Sortino, Calmar, total return, CAGR, profit
+  factor, expectancy or max drawdown (closest to zero). Results with fewer than `min_trades` round trips are
+  not ranked, since two lucky trades can produce any Sharpe ratio.
+- **Windows.** With `folds` = F and `ratio` = R, the period is cut into R + F equal units. Window *i* searches on
+  R units (rolling; or from the start when *anchored*) and tests on the next unit. The test units follow each
+  other, so chained they cover the last F/(R+F) of the period. Each test starts fresh (starting cash, no
+  positions), and indicators warm up inside it.
+- **Read-out.** Per window: the winner, its in-sample and out-of-sample objective and return. Overall: the
+  chained out-of-sample curve and metrics against the benchmark, and the *walk-forward efficiency* (mean
+  out-of-sample CAGR ÷ mean in-sample CAGR; about 50% or more suggests the parameters capture something real,
+  near or below zero means the search fitted noise). The last window's winner is what you would trade next.
+- **Execution.** One run (`POST /api/v1/optimizations`, `kind = "optimize"`) in the backtest queue. The job
+  process downloads the data once, then spreads the backtests over a pool of `VT_OPTIMIZE_WORKERS` processes.
+  Each is a full backtest through the simulated broker, but only its metrics are kept. The report is the run's
+  JSON report.
 
 ### 5.6 The backtester (Phase 5a)
 

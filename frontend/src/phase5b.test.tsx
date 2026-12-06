@@ -89,6 +89,8 @@ const SUMMARY = {
 function run(over: Partial<Run> = {}): Run {
   return {
     id: "r1",
+    kind: "backtest",
+    spec: null,
     strategy_id: "s1",
     strategy_name: "My SMA",
     class_name: "SmaCross",

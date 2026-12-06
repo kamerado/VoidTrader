@@ -1,8 +1,9 @@
 """Entry point of a backtest worker process: ``python -m voidtrader.backtest.job <run id>``.
 
 Started by the API's ``BacktestRunner``; reads the run from the database, executes it and
-records the outcome there. Exit code 0 even when the strategy fails (that is a normal
-outcome, stored with the run); non-zero only if the job itself broke.
+records the outcome there. An optimisation spreads its backtests over
+``optimize_workers`` child processes. Exit code 0 even when the strategy fails (that is a
+normal outcome, stored with the run); non-zero only if the job itself broke.
 """
 
 from __future__ import annotations
@@ -24,7 +25,9 @@ async def main(run_id: str) -> int:
     engine = make_engine(settings.database_url)
     registry = build_registry(settings)
     try:
-        await execute_run(make_sessionmaker(engine), settings, registry, run_id)
+        await execute_run(
+            make_sessionmaker(engine), settings, registry, run_id, workers=settings.optimize_workers
+        )
     finally:
         await registry.aclose()
         await engine.dispose()
