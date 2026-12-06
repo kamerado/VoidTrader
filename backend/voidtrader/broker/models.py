@@ -16,8 +16,9 @@ from sqlalchemy import (
     Index,
     String,
     UniqueConstraint,
+    event,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from voidtrader.core.ids import new_id
 from voidtrader.db import Base, DecimalType, TimestampMixin, UTCDateTime, utcnow
@@ -172,6 +173,50 @@ class LedgerEntry(Base):
     order_id: Mapped[str | None] = mapped_column(String(36))
     fill_id: Mapped[str | None] = mapped_column(String(36))
     memo: Mapped[str | None] = mapped_column(String(200))
+
+
+class LedgerBalance(Base):
+    """Running total of the entries per (account, ledger account, currency), kept in step
+    with ``ledger_entries`` at every flush (see ``_track_balances``) so reading a balance
+    doesn't mean re-adding an account's whole history. The entries stay the source of
+    truth: ``ledger.verify_balances`` recomputes and compares."""
+
+    __tablename__ = "ledger_balances"
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    ledger: Mapped[LedgerAccount] = mapped_column(
+        _enum(LedgerAccount, "ledger_account"), primary_key=True
+    )
+    currency: Mapped[str] = mapped_column(String(10), primary_key=True)
+    amount: Mapped[Decimal] = mapped_column(DecimalType())
+
+
+@event.listens_for(Session, "before_flush")
+def _track_balances(session: Session, _ctx: Any, _instances: Any) -> None:
+    """Fold new ledger entries into the running balances, in the same transaction."""
+    deltas: dict[tuple[str, LedgerAccount, str], Decimal] = {}
+    for obj in session.new:
+        if isinstance(obj, LedgerEntry):
+            key = (obj.account_id, obj.ledger, obj.currency)
+            deltas[key] = deltas.get(key, Decimal(0)) + obj.amount
+    if not deltas:
+        return
+    lock = session.get_bind().dialect.name != "sqlite"
+    with session.no_autoflush:
+        for key, delta in deltas.items():
+            # populate_existing: never trust a copy cached by an earlier transaction.
+            bal = session.get(LedgerBalance, key, with_for_update=lock, populate_existing=True)
+            if bal is None:
+                account_id, ledger, currency = key
+                session.add(
+                    LedgerBalance(
+                        account_id=account_id, ledger=ledger, currency=currency, amount=delta
+                    )
+                )
+            else:
+                bal.amount += delta
 
 
 class Position(Base):

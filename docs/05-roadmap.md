@@ -166,14 +166,56 @@ valued at $0 (mergers) or the event is skipped (spin-offs).
 in tests (short, margin call, split, dividend, DAY order expiry at close).
 
 ## Phase 5: Strategy SDK + backtester
-- `voidtrader-sdk` package: `Strategy` base class, lifecycle hooks, indicator library, order helpers, sizing, scheduler, logging
-- **Event-driven backtester** reusing OMS/fill engine/accounts with `SimClock` + historical replay
-- Historical data pipeline: download & cache to Parquet (bars first, ticks later)
-- Backtest report: metrics, equity & drawdown charts, trade list, monthly heatmap, benchmark comparison
-- Parameter optimisation (grid/random) + walk-forward. Look-ahead/survivorship guards
-- In-browser code editor (Monaco) for strategies. Example strategies (SMA cross, RSI reversion, ORB, pairs, DCA, grid)
 
-**Done when:** I write an SMA-cross bot, backtest it on 2 years of AAPL 5-min bars in under a minute, and get a full report.
+### 5a: SDK + backtester ✅ (done 2026-12-05)
+- **Strategy SDK** (`voidtrader.sdk`): a `Strategy` base class with typed parameters (`fast: int = 20` — later the UI
+  builds a form from them and the optimiser sweeps them), hooks (`initialize`, `on_start`, `on_bar`, `on_fill`,
+  `on_order`, `on_end`), order helpers (market, limit, stop, stop-limit, trailing stop, bracket/OTO, OCO, cancel,
+  close position, target percent), portfolio access (cash, equity, buying power, positions), sizing helpers
+  (percent of equity, fixed-fractional risk), a scheduler (`every_day("15:55", ...)`, `every(minutes=30, ...)`),
+  logging and custom plot series. Multi-symbol and multi-timeframe
+- **Indicators**, streaming and O(1) per bar, matching TradingView's formulas: SMA, EMA, RSI, MACD, Bollinger Bands,
+  ATR, VWAP, Highest/Lowest, Stochastic, ADX
+- **Event-driven backtester** that reuses the real order system and fill engine on a private in-memory database:
+  the same validation, buying-power and margin checks, fees, ledger and tax lots as live paper trading. Each bar
+  becomes four ticks (open → low/high → close) with a configurable spread, so stops and limits inside a bar's range
+  fill realistically. A strategy sees a bar only after it closes and its orders fill from the next tick — **no
+  look-ahead**. US stocks trade in the regular session only (or with extended hours); daily stock bars map to the
+  open and close. Cash or margin accounts (margin calls, interest and borrow fees are applied)
+- **Historical data** cached as Parquet, one file per symbol/timeframe/month (`data/bars/...`): finished months are
+  downloaded once, so repeated backtests don't touch the network
+- **Report**: total return, CAGR, volatility, Sharpe, Sortino, max drawdown and its duration, Calmar, best/worst day,
+  round-trip trades with win rate, profit factor, average win/loss, expectancy and holding time, time in market,
+  turnover, fees, benchmark comparison (SPY for stocks) with alpha/beta/correlation, monthly and yearly returns, and
+  warnings about what the test can't know (survivorship bias, dividends). JSON for tools and a text summary
+- **CLI**: `voidtrader backtest my_bot.py --symbol AAPL --tf 5m --start 2024-12-01 --end 2026-12-01 --out report.json`
+- Examples: `sdk/examples/sma_cross.py` (trend following), `sdk/examples/rsi_reversion.py` (mean reversion with a
+  risk-sized bracket stop)
+- Ledger balances are now kept as running totals (migration 0009), so balance checks don't slow down as an account's
+  history grows. This took a 2-year backtest from 24 to 16 seconds, and it speeds up long-lived live accounts too
+
+**Result:** SMA cross on 2 years of AAPL 5-minute bars (38,675 bars, 448 round trips): 16–19 seconds once the data
+is cached (Windows and the Linux container give identical results), about 30 seconds on the first run including the
+download.
+
+*Simplified:* fills come from bars, not ticks (the path inside a bar is assumed); dividends aren't credited (bars are
+split-adjusted); margin checks run hourly in a backtest (live: every few seconds); the strategy file runs as ordinary
+Python, so only load strategies you trust.
+
+### 5b: Backtests in the UI
+- Strategy editor in the browser (Monaco) with the examples as templates; parameter form generated from the class
+- Run backtests from the UI with progress; saved runs
+- Report page: equity and drawdown charts vs the benchmark, monthly returns heatmap, trade list, trades marked on the
+  price chart, custom plots, logs; compare runs side by side
+
+### 5c: Optimisation and more examples
+- Parameter optimisation (grid / random) and **walk-forward** analysis (optimise on one window, test on the next),
+  with in-sample vs out-of-sample results shown side by side to expose overfitting
+- More example strategies: opening-range breakout, pairs trading, DCA, grid
+- Optional tick/quote history for intraday-sensitive strategies
+
+**Done when:** I write an SMA-cross bot, backtest it on 2 years of AAPL 5-min bars in under a minute, and get a full
+report. ✅ (5a)
 
 ## Phase 6: Live paper bots
 - Sandboxed bot runner (separate processes, resource limits), bound to dedicated paper (sub-)accounts

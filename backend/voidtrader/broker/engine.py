@@ -158,6 +158,7 @@ class SimExchange:
         clock: Clock,
         snapshot_for: Callable[[str], L1Snapshot | None],
         on_interest_changed: Callable[[], None] = lambda: None,
+        on_report: Callable[[Order, Fill | None], None] | None = None,
     ) -> None:
         self.sessionmaker = sessionmaker
         self.redis = redis
@@ -165,6 +166,8 @@ class SimExchange:
         self.clock = clock
         self.snapshot_for = snapshot_for
         self.on_interest_changed = on_interest_changed
+        #: Execution reports in-process (the backtester, bot runners), besides Redis.
+        self.on_report = on_report
         self.by_id: dict[str, WorkingOrder] = {}
         self.by_instrument: dict[str, dict[str, WorkingOrder]] = defaultdict(dict)
         self.busy: set[str] = set()
@@ -306,8 +309,12 @@ class SimExchange:
             if not order.status.is_open:
                 self._drop(order_id)
             await publish_order(self.redis, order, fill)
+            if self.on_report is not None:
+                self.on_report(order, fill)
             for other in changed:  # OCO partners canceled / bracket legs activated
                 await publish_order(self.redis, other)
+                if self.on_report is not None:
+                    self.on_report(other, None)
                 self.on_order_notice(other.id)
 
     async def _try_fill(

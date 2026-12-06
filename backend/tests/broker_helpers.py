@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from voidtrader.broker.config import BrokerConfig, QuoteView
-from voidtrader.broker.ledger import balances
+from voidtrader.broker.ledger import balances, entry_balances
 from voidtrader.broker.models import LedgerAccount, LedgerEntry
 from voidtrader.refdata.models import Instrument
 
@@ -40,6 +40,8 @@ async def assert_ledger_balanced(session, account_id: str) -> dict:
     assert all(v == 0 for v in by_txn.values()), by_txn
     bal = await balances(session, account_id)
     assert sum(bal.values(), D(0)) == 0
+    # The running balances must match a full recompute from the entries.
+    assert bal == await entry_balances(session, account_id)
     return {k[0]: v for k, v in bal.items()}
 
 

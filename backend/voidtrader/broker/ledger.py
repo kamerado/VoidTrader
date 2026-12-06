@@ -13,7 +13,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from voidtrader.broker.models import LedgerAccount, LedgerEntry
+from voidtrader.broker.models import LedgerAccount, LedgerBalance, LedgerEntry
 from voidtrader.core.ids import new_id
 
 # Minor units per currency for cash amounts. Unknown currencies keep 8 decimals.
@@ -76,7 +76,18 @@ def post(
 async def balances(
     session: AsyncSession, account_id: str
 ) -> dict[tuple[LedgerAccount, str], Decimal]:
-    """Balance per (ledger account, currency)."""
+    """Balance per (ledger account, currency), including this session's unsaved entries."""
+    await session.flush()  # folds pending entries into the running balances
+    stmt = select(LedgerBalance.ledger, LedgerBalance.currency, LedgerBalance.amount).where(
+        LedgerBalance.account_id == account_id
+    )
+    return {(lg, ccy): amt for lg, ccy, amt in (await session.execute(stmt)).all()}
+
+
+async def entry_balances(
+    session: AsyncSession, account_id: str
+) -> dict[tuple[LedgerAccount, str], Decimal]:
+    """Balances recomputed from every entry (the source of truth; slow for long histories)."""
     await session.flush()
     stmt = select(LedgerEntry.ledger, LedgerEntry.currency, LedgerEntry.amount).where(
         LedgerEntry.account_id == account_id

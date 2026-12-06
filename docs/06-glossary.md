@@ -71,6 +71,25 @@
 | **Sharpe ratio** | (Return − risk-free) ÷ volatility. Risk-adjusted return |
 | **Sortino ratio** | Like Sharpe but only penalises downside volatility |
 | **Max drawdown** | Largest peak-to-trough equity decline |
+| **CAGR** | Compound annual growth rate: the yearly return that, compounded, gives the total return |
+| **Volatility (annualised)** | Standard deviation of daily returns × √252 (√365 for crypto): how much returns swing |
+| **Calmar ratio** | CAGR ÷ max drawdown: return per unit of the worst loss you had to sit through |
+| **Round trip** | One complete trade: from flat into a position and back to flat |
+| **Win rate** | Share of round trips that made money. Low win rates are fine if the wins are much bigger |
+| **Profit factor** | Gross profits ÷ gross losses. Above 1 makes money; 1.5+ is considered good |
+| **Expectancy** | Average P&L per trade: what each trade is worth on average |
+| **Time in market / exposure** | Share of the time a position was held (cash earns nothing in a backtest) |
+| **Turnover** | Value traded per year ÷ average equity. High turnover means fees and slippage matter |
+| **Benchmark** | What you compare against, usually buy-and-hold of the index (SPY) or the asset itself |
+| **Beta** | How much the strategy moves with the benchmark (1 = one-for-one, 0 = unrelated) |
+| **Alpha** | Return not explained by the benchmark (annualised); the "skill" part, if it's real |
+| **Moving average (SMA / EMA)** | Average of the last N prices; the exponential version weights recent prices more |
+| **RSI** | Relative Strength Index (0–100): speed of recent moves. Below 30 "oversold", above 70 "overbought" |
+| **ATR** | Average True Range: typical bar size including gaps; used to place stops and size positions |
+| **Mean reversion** | Betting that a price that moved unusually far will move back toward its average |
+| **Trend following** | Betting that a price moving in one direction keeps going (e.g. moving-average crossovers) |
+| **Fixed-fractional sizing** | Sizing each trade so that hitting its stop loses a set share of equity (e.g. 1%) |
+| **Bar replay** | How a backtester turns OHLC bars into prices to fill orders against (the path inside a bar is guessed) |
 | **Expectancy** | Average profit per trade = win% × avg win − loss% × avg loss |
 | **Paper trading** | Simulated trading with real data and fake money |
 | **Corporate action** | Event decided by a company that changes its shares: split, dividend, merger, spin-off, symbol change, delisting |

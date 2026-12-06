@@ -1,0 +1,127 @@
+"""Historical bars for backtests, cached on disk as Parquet.
+
+Bars come from the same sources as the charts (Alpaca for stocks — split-adjusted —
+Coinbase for crypto) and are stored one file per source, symbol, timeframe and month::
+
+    <data dir>/bars/alpaca/AAPL/5m/2025-03.parquet
+
+Months that are over are fetched once and kept; the current month is always refetched.
+Parquet is columnar and compressed: two years of 5-minute bars for a stock is ~3 MB and
+loads in milliseconds, so repeated backtests don't touch the network.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+
+from voidtrader.core.clock import Clock, LiveClock
+from voidtrader.marketdata.sources import SourceRegistry
+from voidtrader.marketdata.types import Timeframe
+
+log = logging.getLogger(__name__)
+
+SCHEMA: dict[str, Any] = {
+    "ts": pl.Datetime("us", "UTC"),
+    "open": pl.Float64,
+    "high": pl.Float64,
+    "low": pl.Float64,
+    "close": pl.Float64,
+    "volume": pl.Float64,
+}
+
+
+class DataUnavailable(Exception):
+    """No source can provide this history."""
+
+
+@dataclass(frozen=True, slots=True)
+class HistBar:
+    """One bar of history. ``ts`` is the bar's start (UTC); prices are floats for speed."""
+
+    ts: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+def months(start: datetime, end: datetime) -> Iterator[tuple[int, int]]:
+    """(year, month) for every month overlapping [start, end)."""
+    y, m = start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        if datetime(y, m, 1, tzinfo=UTC) >= end:
+            break
+        yield y, m
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+
+def month_bounds(y: int, m: int) -> tuple[datetime, datetime]:
+    nxt = (y + 1, 1) if m == 12 else (y, m + 1)
+    return datetime(y, m, 1, tzinfo=UTC), datetime(*nxt, 1, tzinfo=UTC)
+
+
+def _safe(symbol: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", symbol)
+
+
+class BarCache:
+    def __init__(self, root: Path, registry: SourceRegistry | None, clock: Clock | None = None):
+        self.root = root
+        self.registry = registry
+        self.clock = clock or LiveClock()
+        self.fetched = 0  # months downloaded (for tests and progress output)
+
+    def path(self, source: str, symbol: str, tf: Timeframe, y: int, m: int) -> Path:
+        return self.root / "bars" / source / _safe(symbol) / tf.value / f"{y:04d}-{m:02d}.parquet"
+
+    async def load(
+        self, symbol: str, exchange_code: str, tf: Timeframe, start: datetime, end: datetime
+    ) -> pl.DataFrame:
+        """Bars with start <= ts < end, oldest first."""
+        src = self.registry.for_exchange(exchange_code) if self.registry else None
+        source = src.name if src else None
+        now = self.clock.now()
+        frames: list[pl.DataFrame] = []
+        for y, m in months(start, end):
+            lo, hi = month_bounds(y, m)
+            complete = hi <= now
+            path = self.path(source or "none", symbol, tf, y, m)
+            if complete and path.exists():
+                frames.append(pl.read_parquet(path))
+                continue
+            if src is None:
+                raise DataUnavailable(f"no market-data source for {symbol} ({exchange_code})")
+            bars = await src.fetch_bars(symbol, tf, lo, min(hi, now))
+            self.fetched += 1
+            df = pl.DataFrame(
+                {
+                    "ts": [b.ts for b in bars],
+                    "open": [float(b.open) for b in bars],
+                    "high": [float(b.high) for b in bars],
+                    "low": [float(b.low) for b in bars],
+                    "close": [float(b.close) for b in bars],
+                    "volume": [float(b.volume) for b in bars],
+                },
+                schema=SCHEMA,
+            )
+            if complete:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                df.write_parquet(path)
+            frames.append(df)
+        if not frames:
+            return pl.DataFrame(schema=SCHEMA)
+        df = pl.concat(frames).unique("ts", keep="last").sort("ts")
+        return df.filter((pl.col("ts") >= start) & (pl.col("ts") < end))
+
+
+def to_bars(df: pl.DataFrame) -> list[HistBar]:
+    return [HistBar(*row) for row in df.select(list(SCHEMA)).iter_rows()]

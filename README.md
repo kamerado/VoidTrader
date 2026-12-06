@@ -15,8 +15,9 @@ orders drawn on the chart (drag to modify), positions with live P&L, order histo
 portfolio page with a P&L curve, and multiple paper accounts.
 **Phase 4 (realism pack) is complete:** market hours and extended hours, size-limited fills and
 regulatory fees (4a), trailing stops and bracket / OCO / OTO orders (4b), margin accounts, short selling
-and margin calls (4c), and corporate actions — splits, dividends, mergers (4d). Next is Phase 5
-(strategy SDK and backtester).
+and margin calls (4c), and corporate actions — splits, dividends, mergers (4d).
+**Phase 5a (strategy SDK and backtester) is done:** write a bot in Python and replay years of history
+through the same simulated broker in seconds. Next is 5b (backtests in the browser).
 See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
@@ -98,6 +99,49 @@ and the account panel (bottom: positions, orders, history, fills).
   type, deposit, reset, delete).
 - Everything is also available through the REST API (<http://localhost:8000/api/v1/docs>).
 
+### Backtesting a bot
+
+A bot is a Python class (see [04 — Bots & strategies](docs/04-bots-and-strategies.md#5-voidtraders-bot-design)):
+
+```python
+from voidtrader.sdk import Bar, Strategy
+from voidtrader.sdk.indicators import SMA
+
+class SmaCross(Strategy):
+    symbol: str = "AAPL"      # typed class attributes are parameters
+    fast: int = 20
+    slow: int = 50
+
+    def initialize(self):
+        self.add_instrument(self.symbol)
+        self.subscribe_bars(self.symbol, "5m")
+        self.fast_ma, self.slow_ma = SMA(self.fast), SMA(self.slow)
+
+    def on_bar(self, bar: Bar):
+        fast, slow = self.fast_ma.update(bar.close), self.slow_ma.update(bar.close)
+        if fast is None or slow is None:
+            return
+        flat = self.portfolio.position(self.symbol).is_flat
+        if fast > slow and flat:
+            self.orders.buy(self.symbol, self.sizing.percent_of_equity(0.95))
+        elif fast < slow and not flat:
+            self.orders.close_position(self.symbol)
+```
+
+Replay history through the simulated broker and get a report:
+
+```sh
+docker compose exec backend voidtrader backtest voidtrader/sdk/examples/sma_cross.py     --symbol AAPL --tf 5m --start 2024-12-01 --end 2026-12-01 --out data/report.json
+# or, outside Docker:  cd backend && uv run voidtrader backtest ...
+```
+
+Orders go through the same order checks, fill engine, fees and accounting as live paper trading. Each bar is
+replayed as open → low/high → close ticks with a small spread, and a bot only sees a bar after it closes, so it
+can't peek at the future. History is downloaded once and cached under `data/bars/` (Parquet). Two years of
+AAPL 5-minute bars run in about 16 seconds. Options: `--param fast=10` (any parameter), `--cash`, `--margin`,
+`--spread-bps`, `--extended-hours`, `--benchmark SPY|none`, `--log` (print the bot's log), `--offline` (no
+database: the built-in instrument list).
+
 ### How live data flows
 
 ```
@@ -149,6 +193,7 @@ Docker stack on Linux as a smoke test.
 | `uv run voidtrader corporate-actions` | Fetch split / dividend / merger announcements from Alpaca (the market-data worker also does this every 6 hours and applies them) |
 | `uv run voidtrader assets` | Refresh stock shortable / easy-to-borrow / marginable flags from Alpaca (runs on every API start) |
 | `uv run voidtrader marketdata` | Run the live market-data worker outside Docker |
+| `uv run voidtrader backtest FILE --symbol AAPL --tf 5m --start 2025-01-01` | Backtest a strategy file and print a report (`--help` for all options) |
 | `uv run alembic revision --autogenerate -m "..."` | Create a DB migration after changing models |
 
 ## Documentation

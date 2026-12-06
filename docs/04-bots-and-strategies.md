@@ -104,7 +104,9 @@ equity curve, drawdown chart, monthly returns heatmap, trade list.
 
 ## 5. VoidTrader's bot design
 
-### 5.1 Strategy SDK (Python)
+### 5.1 Strategy SDK (Python) — built in Phase 5a
+
+The SDK lives in `backend/voidtrader/sdk/`; working examples are in `sdk/examples/`. This bot uses most of it:
 
 ```python
 from voidtrader.sdk import Strategy, Bar, Fill, OrderSide, TimeInForce
@@ -122,7 +124,7 @@ class SmaCross(Strategy):
         self.fast_ma = SMA(self.fast)
         self.slow_ma = SMA(self.slow)
         self.atr = ATR(14)
-        self.schedule.every_day("15:55", tz="America/New_York", fn=self.flatten)
+        self.schedule.every_day("15:55", self.flatten)  # New York time, trading days
 
     def on_bar(self, bar: Bar):
         self.fast_ma.update(bar.close); self.slow_ma.update(bar.close); self.atr.update(bar)
@@ -145,10 +147,24 @@ class SmaCross(Strategy):
         self.orders.cancel_all(); self.orders.close_all()
 ```
 
-Key SDK features: instruments, bars/ticks/L2 subscriptions, multi-timeframe, indicator library
-(SMA, EMA, RSI, MACD, Bollinger, ATR, VWAP, Stochastic, ADX, ...), order helpers (market, limit, stop,
-bracket, OCO, trailing), portfolio/positions/equity access, sizing helpers, scheduler, logging, custom
-charts/metrics plotted in the UI, and persistent state (survives restart).
+What the SDK gives a strategy (`self.` ...):
+
+| | |
+|---|---|
+| **Parameters** | Typed class attributes with defaults (`fast: int = 20`). Set with `--param fast=10`; later the UI builds a form and the optimiser sweeps them |
+| **Data** | `add_instrument(symbol)`, `subscribe_bars(symbol, "1m"/"5m"/"15m"/"1h"/"1d")` (several symbols and timeframes allowed), `history(symbol, n)`, `price(symbol)`, `now` |
+| **Indicators** | `voidtrader.sdk.indicators`: SMA, EMA, RSI, MACD, BollingerBands, ATR, VWAP, Highest, Lowest, Stochastic, ADX. Feed one value or bar at a time; `.value` is None until `.ready` |
+| **Orders** | `orders.buy/sell` (market, or limit with `limit=`), `market`, `limit`, `stop`, `stop_limit`, `trailing_stop(percent= / amount=)`, `bracket(take_profit=, stop_loss=)`, `oco`, `cancel`, `cancel_all`, `close_position`, `close_all`, `target_percent`. Each returns an `Order` handle whose `status`, `filled_qty`, `avg_price` update as the broker works it |
+| **Account** | `portfolio.cash / equity / buying_power`, `portfolio.position(symbol)` (qty, avg price, unrealized P&L), `portfolio.positions()` |
+| **Sizing** | `sizing.percent_of_equity(0.1)`, `sizing.risk_based(0.01, stop_distance)` (fixed-fractional) — both capped by buying power and rounded to the lot size |
+| **Time** | `schedule.every_day("15:55", fn)` (New York time, trading days), `schedule.every(minutes=30, fn=...)` |
+| **Output** | `log.info(...)`, `plot("name", value)` (custom series in the report) |
+| **Events** | `initialize`, `on_start`, `on_bar(bar)`, `on_fill(fill)`, `on_order(order)`, `on_end` |
+
+Handlers are ordinary synchronous methods. An order is a *request*: it's sent when the handler returns
+and its fill arrives later through `on_fill` — exactly as with a real broker. Prices and quantities are
+floats in the SDK and exact decimals inside the broker (quantities round down to the lot size, prices
+to the tick).
 
 ### 5.2 Two ways to run a strategy
 
@@ -178,3 +194,31 @@ charts/metrics plotted in the UI, and persistent state (survives restart).
 ### 5.5 Optimisation
 Grid/random search over parameters → **walk-forward** analysis (optimise on window N, test on N+1, roll),
 results shown as a heatmap with out-of-sample performance next to in-sample results.
+
+### 5.6 The backtester (Phase 5a)
+
+`voidtrader backtest my_bot.py --symbol AAPL --tf 5m --start 2024-12-01 --end 2026-12-01` replays history
+through **the same broker code** that live paper trading uses — not a simplified copy:
+
+1. A private in-memory database gets a fresh paper account (cash or `--margin`) and the instruments the bot
+   adds. Orders go through the real order checks (buying power, margin, shorting rules, price collars) and
+   fill in the real fill engine (fees, ledger, tax lots, bracket/OCO logic, DAY-order expiry).
+2. **Bars become ticks.** Each bar of the finest subscribed timeframe is replayed as four moments: open, the
+   nearer extreme, the other extreme, close (a bar that closed up is assumed to have dipped first). At each
+   moment there's a quote `--spread-bps` wide around the price plus a trade print. A stop inside the bar's range
+   triggers; a limit fills if the price traded through it.
+3. **No look-ahead.** The bot sees a bar only once it has closed. Orders sent from `on_bar` meet the *next* tick,
+   so a market order fills at the next bar's opening ask/bid, never at the close it just saw.
+4. **Sessions.** US stocks replay the regular session (09:30–16:00 New York) unless `--extended-hours`; a daily
+   stock bar opens at 09:30 and closes at 16:00. Crypto runs around the clock.
+5. **Report.** Equity is marked at every bar close. The report has the standard metrics (§4), the round-trip
+   trade list, monthly/yearly returns, a benchmark (SPY for stocks, the coin itself for crypto) with alpha and
+   beta, and warnings about what the test can't know. `--out report.json` saves everything (equity and drawdown
+   curves, trades, fills, plots, logs).
+
+History comes from the same providers as the charts (Alpaca split-adjusted bars, Coinbase) and is cached on
+disk as Parquet, one file per symbol/timeframe/month, so only the first run downloads.
+
+**Read results with suspicion.** Survivorship bias (only today's symbols exist), dividends not credited,
+fills from bars instead of real ticks, and above all *overfitting*: if changing `fast` from 20 to 22 turns a
+great result into a bad one, the edge was noise. Phase 5c adds walk-forward testing for exactly this reason.

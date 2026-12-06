@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import SecretStr, model_validator
@@ -24,6 +25,8 @@ class Settings(BaseSettings):
     # Set to an empty string to disable Redis (e.g. tests).
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:8080"]
+    #: Local files: cached historical bars for backtests (data/bars/...), reports.
+    data_dir: Path = Path("data")
 
     # Market data — crypto (Coinbase, public, no key)
     coinbase_ws_url: str = "wss://ws-feed.exchange.coinbase.com"
