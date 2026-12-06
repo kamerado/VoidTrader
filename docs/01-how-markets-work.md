@@ -114,6 +114,16 @@ The same AAPL share trades on all of them at once.
   stocks are **hard-to-borrow**. You owe any dividends paid while you're short.
 - **Corporate actions:** **splits**, **dividends**, symbol changes, mergers and delistings. These change
   positions and historical prices. Historical data comes in **adjusted** and **unadjusted** forms.
+  - A dividend has four dates: *declaration*, **ex-date** (buy before this day's open to get it — the price
+    typically drops by about the dividend that morning), *record date* (since T+1 settlement in 2024, usually
+    the same day as the ex-date) and **payable date** (cash arrives). Short sellers pay the dividend to the
+    lender of the shares.
+  - A **split** (e.g. 10-for-1) multiplies your shares and divides the price; nothing is gained or lost. A
+    **reverse split** does the opposite, and fractional shares are paid out as **cash in lieu**.
+  - Open orders are adjusted under **FINRA Rule 5330**: on a dividend, buy limits and sell stops are lowered
+    by the dividend; on a forward split, quantity and prices are scaled; reverse splits cancel open orders.
+  - In a **merger** you receive cash, the acquirer's shares, or both; in a **spin-off** you keep your shares
+    and receive shares of the new company, and your cost basis is split between the two.
 
 **What this means for VoidTrader:** we need an **instrument master** (symbol, exchange, tick size, currency,
 etc.), a **trading calendar**, a **session model**, **margin/buying-power rules**, and a

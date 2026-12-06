@@ -73,3 +73,14 @@
 | **Max drawdown** | Largest peak-to-trough equity decline |
 | **Expectancy** | Average profit per trade = win% × avg win − loss% × avg loss |
 | **Paper trading** | Simulated trading with real data and fake money |
+| **Corporate action** | Event decided by a company that changes its shares: split, dividend, merger, spin-off, symbol change, delisting |
+| **Ex-dividend date** | First day a stock trades without its next dividend: you must hold it before this day's open to get it |
+| **Record date** | Day the company checks its shareholder list; with T+1 settlement usually the same as the ex-date |
+| **Payable date** | Day the dividend cash is actually paid |
+| **Stock split** | More shares at a proportionally lower price (e.g. 10-for-1); the value of your position doesn't change |
+| **Reverse split** | Fewer shares at a higher price (e.g. 1-for-10), often to keep a low-priced stock listed |
+| **Cash in lieu** | Cash paid instead of a fractional share left over by a split, merger or spin-off |
+| **Stock dividend** | A dividend paid in extra shares instead of cash |
+| **Spin-off** | A company distributes shares of a subsidiary to its shareholders, creating a new listed company |
+| **Split-adjusted prices** | Historical prices rescaled for later splits, so charts don't jump on split days |
+| **FINRA Rule 5330** | How brokers must adjust open orders for dividends and splits (buy limits and sell stops drop by the dividend) |

@@ -9,6 +9,8 @@ Responsibilities:
      per publish tick, however many messages arrived. Real platforms do this too —
      a UI can't use 50 updates/second, and it keeps Redis and browsers calm.
   5. Store closed bars (never overwriting authoritative REST history).
+  6. Host the simulated exchange, the margin desk and the corporate-actions desk, which
+     need every tick (or the latest prices) in-process.
 """
 
 from __future__ import annotations
@@ -18,7 +20,9 @@ import contextlib
 import json
 import logging
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -31,6 +35,8 @@ from voidtrader.broker.engine import SimExchange
 from voidtrader.broker.equity import held_instrument_ids, record_snapshots
 from voidtrader.broker.margin_desk import MarginDesk
 from voidtrader.core.clock import Clock, LiveClock
+from voidtrader.corporate.alpaca import ActionSource
+from voidtrader.corporate.desk import CorporateActionDesk
 from voidtrader.marketdata import keys
 from voidtrader.marketdata.bars import BarBuilder, BarUpdate
 from voidtrader.marketdata.feed import Feed
@@ -42,6 +48,8 @@ from voidtrader.marketdata.types import (
     FeedStatus,
     L1Snapshot,
     MarketEvent,
+    Quote,
+    Reference,
     Timeframe,
     Trade,
 )
@@ -49,6 +57,37 @@ from voidtrader.refdata.models import Instrument, InstrumentStatus
 from voidtrader.watchlists.service import watched_instrument_ids
 
 log = logging.getLogger(__name__)
+
+PRICE_STEP = Decimal("0.0001")
+
+
+def _scale(v: Decimal | None, f: Decimal) -> Decimal | None:
+    return None if v is None else (v * f).quantize(PRICE_STEP)
+
+
+def _scale_size(v: Decimal | None, f: Decimal) -> Decimal | None:
+    return None if v is None else (v / f).quantize(PRICE_STEP)
+
+
+def adjust_event(event: MarketEvent, f: Decimal) -> MarketEvent:
+    """A pre-split price in post-split terms (prices x f, sizes / f)."""
+    match event:
+        case Quote():
+            return replace(
+                event,
+                bid=_scale(event.bid, f),
+                ask=_scale(event.ask, f),
+                bid_size=_scale_size(event.bid_size, f),
+                ask_size=_scale_size(event.ask_size, f),
+            )
+        case Trade():
+            return replace(
+                event,
+                price=(event.price * f).quantize(PRICE_STEP),
+                size=(event.size / f).quantize(PRICE_STEP),
+            )
+        case Reference():
+            return replace(event, price=(event.price * f).quantize(PRICE_STEP))
 
 
 @dataclass(slots=True)
@@ -114,6 +153,10 @@ class MarketDataWorker:
         #: The simulated exchange (fill engine), attached by ``attach_exchange``.
         self.exchange: SimExchange | None = None
         self.margin_desk: MarginDesk | None = None
+        self.corporate_desk: CorporateActionDesk | None = None
+        #: Split days: instrument -> (ex-date start, price factor). Prices stamped before
+        #: the ex-date (yesterday's close, the last overnight trade) are pre-split.
+        self.adjustments: dict[str, tuple[datetime, Decimal]] = {}
 
     def attach_exchange(self, cfg: BrokerConfig) -> SimExchange:
         """Run the fill engine in this process so it sees every tick."""
@@ -135,6 +178,60 @@ class MarketDataWorker:
         )
         return self.exchange
 
+    def attach_corporate_actions(self, source: ActionSource | None) -> CorporateActionDesk:
+        """Apply splits, dividends, mergers … (needs the exchange for order notices)."""
+        self.corporate_desk = CorporateActionDesk(
+            self.sessionmaker,
+            self.redis,
+            self.clock,
+            source,
+            self.last_trade,
+            on_order_notice=self.exchange.on_order_notice if self.exchange else lambda _id: None,
+            on_price_adjust=self.adjust_prices,
+            on_instrument_changed=self.forget,
+        )
+        return self.corporate_desk
+
+    def last_trade(self, iid: str) -> tuple[Decimal, datetime] | None:
+        t = self.tracked.get(iid)
+        if t is None or t.snapshot.last is None or t.snapshot.trade_ts is None:
+            return None
+        return t.snapshot.last, t.snapshot.trade_ts
+
+    def adjust_prices(self, iid: str, start: datetime, factor: Decimal) -> None:
+        """A split took effect today: show older prices in post-split terms, so P&L,
+        margin and the fill engine don't see a 10x jump before the first new trade."""
+        self.adjustments[iid] = (start, factor)
+        t = self.tracked.get(iid)
+        if t is None:
+            return
+        snap = t.snapshot
+        if snap.quote_ts is not None and snap.quote_ts < start:
+            snap.bid, snap.ask = _scale(snap.bid, factor), _scale(snap.ask, factor)
+            snap.bid_size = _scale_size(snap.bid_size, factor)
+            snap.ask_size = _scale_size(snap.ask_size, factor)
+        if snap.trade_ts is not None and snap.trade_ts < start:
+            snap.last = _scale(snap.last, factor)
+            snap.last_size = _scale_size(snap.last_size, factor)
+        snap.ref_price = _scale(snap.ref_price, factor)  # yesterday's close
+        self._dirty_snapshots.add(iid)
+
+    def forget(self, iid: str) -> None:
+        """An instrument was renamed or delisted: resubscribe from fresh reference data."""
+        t = self.tracked.pop(iid, None)
+        if t is not None:
+            self._by_symbol.pop((t.source, t.symbol), None)
+        self._reconcile_now.set()
+
+    def _adjusted(self, iid: str, event: MarketEvent) -> MarketEvent:
+        adj = self.adjustments.get(iid)
+        if adj is None or event.ts >= adj[0]:
+            return event
+        if self.clock.now() - adj[0] > timedelta(days=2):
+            del self.adjustments[iid]
+            return event
+        return adjust_event(event, adj[1])
+
     def quote_for(self, iid: str) -> QuoteView | None:
         t = self.tracked.get(iid)
         if t is None:
@@ -148,6 +245,8 @@ class MarketDataWorker:
         t = self._by_symbol.get((source, event.symbol))
         if t is None:
             return  # late message for something we just unsubscribed
+        if self.adjustments:
+            event = self._adjusted(t.instrument_id, event)
         if t.snapshot.apply(event):
             self._dirty_snapshots.add(t.instrument_id)
         if isinstance(event, Trade):
@@ -285,6 +384,19 @@ class MarketDataWorker:
         async with self.sessionmaker() as session:
             await record_snapshots(session, self.quote_for, self.exchange.cfg, self.clock.now())
 
+    async def _corporate_loop(self, desk: CorporateActionDesk) -> None:
+        try:
+            await desk.load_adjustments()
+        except Exception:
+            log.exception("loading split adjustments failed")
+        await asyncio.sleep(20.0)  # let the first snapshots arrive (cash in lieu uses them)
+        while True:
+            try:
+                await desk.tick()
+            except Exception:
+                log.exception("corporate actions step failed")
+            await asyncio.sleep(60.0)
+
     async def _every(self, interval: float, fn: Any, name: str) -> None:
         while True:
             await asyncio.sleep(interval)
@@ -334,6 +446,8 @@ class MarketDataWorker:
                 if self.margin_desk is not None:
                     tg.create_task(self._every(5.0, self.margin_desk.check, "margin"))
                     tg.create_task(self._every(60.0, self.margin_desk.daily, "margin-daily"))
+                if self.corporate_desk is not None:
+                    tg.create_task(self._corporate_loop(self.corporate_desk))
                 tg.create_task(self._control_loop())
                 tg.create_task(self._every(self.publish_interval, self.publish, "publish"))
                 tg.create_task(self._every(self.persist_interval, self.persist, "persist"))

@@ -223,7 +223,9 @@ class AlpacaSource(MarketDataSource):
                 "end": end.isoformat(),
                 "limit": 10000,
                 "feed": self.feed,
-                "adjustment": "raw",
+                # Split-adjusted, like most charting platforms: no cliff on split days.
+                # (Dividends aren't adjusted: the chart shows the prices that traded.)
+                "adjustment": "split",
                 "sort": "asc",
             }
             if token:

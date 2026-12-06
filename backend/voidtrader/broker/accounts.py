@@ -27,6 +27,7 @@ from voidtrader.broker.models import (
 )
 from voidtrader.broker.risk import Assessment, PositionValue, assess
 from voidtrader.broker.risk import mark_price as mark_price
+from voidtrader.corporate.models import CorporateActionEntry, EntryStatus
 
 MAX_BALANCE = Decimal(1_000_000_000)
 
@@ -116,6 +117,14 @@ async def reset_account(session: AsyncSession, account_id: str, now: datetime) -
         close_order(session, o, OrderStatus.CANCELED, now, "account reset")
     for call in await open_margin_calls(session, acct.id):
         call.status, call.resolved_at = MarginCallStatus.CANCELED, now
+    pending = await session.execute(
+        select(CorporateActionEntry).where(
+            CorporateActionEntry.account_id == acct.id,
+            CorporateActionEntry.status == EntryStatus.PENDING,
+        )
+    )
+    for entry in pending.scalars():  # the reset zeroes the receivable
+        entry.status = EntryStatus.CANCELED
     await session.execute(delete(PositionLot).where(PositionLot.account_id == acct.id))
     await session.execute(delete(Position).where(Position.account_id == acct.id))
     # Move every ledger to its fresh-account balance. Balances always sum to zero, so the
@@ -171,6 +180,7 @@ async def set_account_type(session: AsyncSession, account_id: str, type_: Accoun
 class AccountValue:
     account: Account
     cash: Decimal
+    receivable: Decimal
     reserved: Decimal
     buying_power: Decimal
     positions_value: Decimal
@@ -194,6 +204,7 @@ async def value_account(
     return AccountValue(
         account=account,
         cash=a.cash,
+        receivable=a.receivable,
         reserved=a.reserved,
         buying_power=a.buying_power,
         positions_value=a.positions_value,

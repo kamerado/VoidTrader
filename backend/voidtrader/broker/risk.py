@@ -136,6 +136,8 @@ class PositionValue:
 class Assessment:
     account: Account
     cash: Decimal  # negative = borrowed (margin loan)
+    #: Dividends earned (ex-date passed) but not paid yet; negative = owed on shorts.
+    receivable: Decimal
     positions_value: Decimal  # longs minus shorts
     equity: Decimal
     exposure: Exposure
@@ -164,6 +166,7 @@ async def assess(
     ccy = account.base_currency
     bal = await balances(session, account.id)
     cash = bal.get((LedgerAccount.CASH, ccy), Decimal(0))
+    receivable = bal.get((LedgerAccount.RECEIVABLE, ccy), Decimal(0))
     positions = (
         (await session.execute(select(Position).where(Position.account_id == account.id)))
         .scalars()
@@ -186,7 +189,7 @@ async def assess(
         pos_value += mv
         unrealized += upnl
         exposure.add(p.instrument, p.qty, price, cfg.margin)
-    equity = cash + pos_value
+    equity = cash + receivable + pos_value
     mode = leverage_mode(account, equity, cfg.margin)
     if mode is Leverage.CASH:
         reserved = await reserved_cash(session, account, cfg, exclude_order_id)
@@ -207,6 +210,7 @@ async def assess(
     return Assessment(
         account=account,
         cash=cash,
+        receivable=receivable,
         positions_value=pos_value,
         equity=equity,
         exposure=exposure,

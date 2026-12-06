@@ -10,6 +10,7 @@ from voidtrader.broker.models import (
     Position,
     PositionLot,
 )
+from voidtrader.corporate.models import CorporateAction, CorporateActionEntry
 from voidtrader.db import Base
 from voidtrader.marketdata.store import BarCoverage, BarRow
 from voidtrader.refdata.models import Exchange, Instrument
@@ -20,6 +21,8 @@ __all__ = [
     "BarCoverage",
     "BarRow",
     "Base",
+    "CorporateAction",
+    "CorporateActionEntry",
     "EquitySnapshot",
     "Exchange",
     "Fill",

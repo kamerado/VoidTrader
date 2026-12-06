@@ -137,6 +137,9 @@ class LedgerAccount(StrEnum):
     REALIZED_PNL = "realized_pnl"  # income (credit = profit)
     FEES = "fees"  # expense
     FINANCING = "financing"  # expense: margin interest and stock borrow fees
+    #: Asset: dividends earned on the ex-date, not paid yet (negative for shorts: owed).
+    RECEIVABLE = "receivable"
+    DIVIDENDS = "dividends"  # income (credit) / expense for dividends owed on shorts
     CAPITAL = "capital"  # deposits / resets (owner's equity)
 
 

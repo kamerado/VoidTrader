@@ -34,6 +34,7 @@ const ACCOUNT: Account = {
   leverage: "cash", overnight_buying_power: "100000", non_marginable_buying_power: "100000",
   long_market_value: "0", short_market_value: "0", initial_margin: "0", maintenance_margin: "0",
   excess_liquidity: "100000", margin_loan: "0", day_trades: 0, margin_calls: [],
+  dividends_receivable: "0",
 };
 const CONFIG: BrokerConfig = {
   crypto_taker_bps: "60", crypto_maker_bps: "40", equity_per_share: "0",

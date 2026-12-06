@@ -67,10 +67,34 @@ async def _assets() -> int:
     return 0
 
 
+async def _corporate_actions() -> int:
+    from voidtrader.core.clock import LiveClock
+    from voidtrader.corporate.alpaca import AlpacaActionSource
+    from voidtrader.corporate.desk import CorporateActionDesk
+
+    settings = get_settings()
+    if not settings.alpaca_key_id:
+        print("no Alpaca keys: corporate actions need them", file=sys.stderr)
+        return 1
+    engine = make_engine(settings.database_url)
+    source = AlpacaActionSource(settings)
+    try:
+        desk = CorporateActionDesk(
+            make_sessionmaker(engine), None, LiveClock(), source, lambda _iid: None
+        )
+        added = await desk.sync()
+    finally:
+        await source.aclose()
+        await engine.dispose()
+    print(f"corporate actions: {added} new announcements (the market-data worker applies them)")
+    return 0
+
+
 async def _marketdata() -> int:
     from redis.asyncio import Redis
 
     from voidtrader.broker.config import BrokerConfig
+    from voidtrader.corporate.alpaca import AlpacaActionSource
     from voidtrader.marketdata.sources import build_registry
     from voidtrader.marketdata.worker import MarketDataWorker
     from voidtrader.markets import calendar
@@ -86,6 +110,9 @@ async def _marketdata() -> int:
     try:
         worker = MarketDataWorker(make_sessionmaker(engine), redis, registry)
         worker.attach_exchange(BrokerConfig.from_settings(settings))  # simulated fills
+        if settings.broker_corporate_actions:
+            source = AlpacaActionSource(settings) if settings.alpaca_key_id else None
+            worker.attach_corporate_actions(source)
         await worker.run()
     finally:
         await registry.aclose()
@@ -105,12 +132,17 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("marketdata", help="run the market-data ingest worker")
     sub.add_parser("assets", help="refresh stock borrow/margin flags from Alpaca")
+    sub.add_parser(
+        "corporate-actions", help="fetch split/dividend/merger announcements from Alpaca"
+    )
 
     args = parser.parse_args(argv)
     if args.command == "seed":
         return asyncio.run(_seed(args.source, args.if_empty))
     if args.command == "assets":
         return asyncio.run(_assets())
+    if args.command == "corporate-actions":
+        return asyncio.run(_corporate_actions())
     if args.command == "marketdata":
         try:
             return asyncio.run(_marketdata())

@@ -227,6 +227,8 @@ export interface Account {
   base_currency: string;
   starting_balance: string;
   cash: string;
+  /** Dividends earned (ex-date passed) but not paid yet; negative = owed on shorts. */
+  dividends_receivable: string;
   reserved: string;
   buying_power: string;
   positions_value: string;
@@ -311,6 +313,53 @@ export interface Fill {
   realized_pnl: string | null;
   position_effect: "open" | "close" | "both";
   day_trade: boolean;
+}
+
+export type CorporateActionType =
+  | "forward_split"
+  | "reverse_split"
+  | "stock_dividend"
+  | "cash_dividend"
+  | "name_change"
+  | "cash_merger"
+  | "stock_merger"
+  | "stock_and_cash_merger"
+  | "spin_off"
+  | "worthless_removal";
+
+/** What a split, dividend, merger … did to an account. */
+export interface CorporateEntry {
+  id: string;
+  ts: string;
+  action_id: string;
+  type: CorporateActionType;
+  effective_date: string;
+  instrument: Instrument;
+  /** Position before the event (negative: short). */
+  qty: string;
+  /** Cash in (+) or out (-). */
+  cash: string;
+  status: "done" | "pending" | "paid" | "canceled";
+  pay_date: string | null;
+  paid_at: string | null;
+  memo: string;
+}
+
+/** An announced (or recent) event for a stock. */
+export interface CorporateAction {
+  id: string;
+  type: CorporateActionType;
+  symbol: string;
+  description: string;
+  effective_date: string;
+  record_date: string | null;
+  payable_date: string | null;
+  rate: string | null;
+  cash: string | null;
+  new_symbol: string | null;
+  special: boolean;
+  status: "pending" | "applied" | "skipped";
+  note: string | null;
 }
 
 export interface ActivityEntry {
@@ -408,6 +457,10 @@ export const broker = {
   reset: (id: string) => apiFetch<Account>(`/accounts/${id}/reset`, { method: "POST" }),
   positions: (id: string, signal?: AbortSignal) =>
     apiFetch<Position[]>(`/accounts/${id}/positions`, { signal }),
+  corporateActions: (id: string, signal?: AbortSignal) =>
+    apiFetch<CorporateEntry[]>(`/accounts/${id}/corporate-actions`, { signal }),
+  instrumentActions: (instrumentId: string, signal?: AbortSignal) =>
+    apiFetch<CorporateAction[]>(`/instruments/${instrumentId}/corporate-actions`, { signal }),
   activity: (id: string, signal?: AbortSignal) =>
     apiFetch<ActivityEntry[]>(`/accounts/${id}/activity`, { params: { limit: 200 }, signal }),
   equity: (id: string, range: EquityRange, signal?: AbortSignal) =>

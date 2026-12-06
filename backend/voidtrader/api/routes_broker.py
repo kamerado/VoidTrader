@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -50,7 +50,10 @@ from voidtrader.broker.notify import (
     publish_order,
 )
 from voidtrader.core.clock import Clock
+from voidtrader.corporate.apply import describe
+from voidtrader.corporate.models import CorporateAction, CorporateActionEntry
 from voidtrader.marketdata import keys
+from voidtrader.refdata.models import Instrument
 
 router = APIRouter(dependencies=[Depends(require_api_key)], tags=["broker"])
 
@@ -139,7 +142,12 @@ class AccountOut(BaseModel):
     reserved: DecimalStr = Field(description="Cash held for working buy orders")
     buying_power: DecimalStr
     positions_value: DecimalStr
-    equity: DecimalStr = Field(description="Cash + market value of positions")
+    equity: DecimalStr = Field(
+        description="Cash + dividends receivable + market value of positions"
+    )
+    dividends_receivable: DecimalStr = Field(
+        description="Dividends earned (ex-date passed) but not paid yet; negative = owed on shorts"
+    )
     capital: DecimalStr = Field(description="Net deposits")
     realized_pnl: DecimalStr
     unrealized_pnl: DecimalStr
@@ -160,6 +168,37 @@ class AccountOut(BaseModel):
     margin_loan: DecimalStr = Field(description="Borrowed cash (negative cash balance)")
     day_trades: int = Field(description="Day trades in the last 5 trading days")
     margin_calls: list[MarginCallOut]
+
+
+class CorporateEntryOut(BaseModel):
+    id: str
+    ts: datetime
+    action_id: str
+    type: str
+    effective_date: date
+    instrument: InstrumentOut
+    qty: DecimalStr = Field(description="Position affected, before the event (negative: short)")
+    cash: DecimalStr = Field(description="Cash in (+) or out (-)")
+    status: str = Field(description="done | pending (dividend not paid yet) | paid | canceled")
+    pay_date: date | None
+    paid_at: datetime | None
+    memo: str
+
+
+class CorporateActionOut(BaseModel):
+    id: str
+    type: str
+    symbol: str
+    description: str
+    effective_date: date
+    record_date: date | None
+    payable_date: date | None
+    rate: DecimalStr | None
+    cash: DecimalStr | None
+    new_symbol: str | None
+    special: bool
+    status: str
+    note: str | None
 
 
 class AccountRenameIn(BaseModel):
@@ -372,6 +411,7 @@ def _account_out(
         base_currency=a.base_currency,
         starting_balance=a.starting_balance,
         cash=v.cash,
+        dividends_receivable=c(v.receivable),
         reserved=v.reserved,
         buying_power=v.buying_power,
         positions_value=v.positions_value,
@@ -607,6 +647,91 @@ async def activity(
             fill_id=r.fill_id,
         )
         for r in rows
+    ]
+
+
+@router.get("/accounts/{account_id}/corporate-actions", response_model=list[CorporateEntryOut])
+async def account_corporate_actions(
+    account_id: str, session: SessionDep, limit: Annotated[int, Query(ge=1, le=500)] = 100
+) -> list[CorporateEntryOut]:
+    """Splits, dividends, symbol changes, mergers … applied to this account, newest first."""
+    await _account(session, account_id)
+    rows = (
+        (
+            await session.execute(
+                select(CorporateActionEntry)
+                .where(CorporateActionEntry.account_id == account_id)
+                .order_by(CorporateActionEntry.ts.desc(), CorporateActionEntry.id)
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        CorporateEntryOut(
+            id=e.id,
+            ts=e.ts,
+            action_id=e.action_id,
+            type=e.action.type.value,
+            effective_date=e.action.effective_date,
+            instrument=InstrumentOut.model_validate(e.instrument),
+            qty=e.qty,
+            cash=e.cash,
+            status=e.status.value,
+            pay_date=e.pay_date,
+            paid_at=e.paid_at,
+            memo=e.memo,
+        )
+        for e in rows
+    ]
+
+
+@router.get(
+    "/instruments/{instrument_id}/corporate-actions", response_model=list[CorporateActionOut]
+)
+async def instrument_corporate_actions(
+    instrument_id: str, request: Request, session: SessionDep
+) -> list[CorporateActionOut]:
+    """Announced and recent events for a stock: upcoming dividends, splits, mergers."""
+    inst = await session.get(Instrument, instrument_id)
+    if inst is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "instrument not found")
+    since = _clock(request).now().date() - timedelta(days=90)
+    rows = (
+        (
+            await session.execute(
+                select(CorporateAction)
+                .where(
+                    or_(
+                        CorporateAction.symbol == inst.symbol,
+                        CorporateAction.new_symbol == inst.symbol,
+                    ),
+                    CorporateAction.effective_date >= since,
+                )
+                .order_by(CorporateAction.effective_date)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        CorporateActionOut(
+            id=a.id,
+            type=a.type.value,
+            symbol=a.symbol,
+            description=describe(a),
+            effective_date=a.effective_date,
+            record_date=a.record_date,
+            payable_date=a.payable_date,
+            rate=a.rate,
+            cash=a.cash,
+            new_symbol=a.new_symbol,
+            special=a.special,
+            status=a.status.value,
+            note=a.note,
+        )
+        for a in rows
     ]
 
 

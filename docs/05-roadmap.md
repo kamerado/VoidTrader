@@ -77,7 +77,7 @@ position from the panel → realized P&L; Portfolio page and account switching.
 *Not yet / follow-ups:* extended-hours shading for stocks (needs the Phase 4 calendar); bracket/OCO orders from the
 ticket (Phase 4 order types); keyboard-driven order entry beyond B/S.
 
-## Phase 4: Realism pack (in four parts)
+## Phase 4: Realism pack (in four parts) ✅ (done 2026-12-05)
 
 ### 4a: Market hours & fill realism ✅ (done 2026-12-03)
 - **US market calendar** computed for any year (NYSE Rule 7.2 holidays incl. observed days and Good Friday;
@@ -135,12 +135,32 @@ fractionable flag from a broker feed).
   toasts, "Sell short" / "Buy to cover" labels, margin requirement in the ticket, short tags, SHORT/COVER chart lines
 
 *Simplified:* intraday leverage uses live equity (brokers use the previous close); no locates or Rule 201 short-sale
-restriction; real HTB borrow rates vary daily per stock (we use one rate); dividends owed while short move to 4d
-with dividends.
+restriction; real HTB borrow rates vary daily per stock (we use one rate). Dividends owed while short came with 4d.
 
-### 4d: Corporate actions — next
-Splits, cash dividends (including what shorts owe), symbol changes, delistings applied to positions, orders and
-history (daily job).
+### 4d: Corporate actions ✅ (done 2026-12-05)
+- **Announcements** from Alpaca's corporate actions API (same free keys), refreshed every 6 hours for the past week
+  and the next 45 days: splits, reverse splits, stock dividends, cash dividends, symbol changes, cash / stock /
+  stock-and-cash mergers, spin-offs and worthless removals (`voidtrader corporate-actions` fetches them by hand)
+- **Applied by the worker** just after midnight New York on the ex/effective date, before pre-market trading. Only
+  positions held before that day's open (by tax lot) and orders entered before it are affected, so a late run
+  can't double-apply
+- **Splits / stock dividends**: shares scale, total cost stays; stock fractions are paid as *cash in lieu* at the
+  post-split price. **Cash dividends**: earned on the ex-date as a receivable (counted in equity), paid on the
+  payable date; **shorts owe them**. **Mergers**: cash deals close the position at the deal price; stock deals swap
+  it for the acquirer's shares, carrying cost basis and holding period (cash parts split the basis by value).
+  **Spin-offs**: new shares with the basis split by market value. **Symbol changes** keep the position and history.
+  **Worthless removals** write the position off
+- **Open orders (FINRA Rule 5330)**: dividends lower buy limits and sell stops by the dividend; forward splits scale
+  quantity up and prices down; reverse splits, mergers and delistings cancel open orders
+- **Prices on split day**: quotes and trades from before the ex-date are scaled to post-split terms until new
+  trades arrive, so P&L, margin and the fill engine never see a 10x jump. Stock charts are now **split-adjusted**
+  (the cached history is refetched after each split)
+- UI: "Corp. actions" tab (what each event did to the account, pending dividends with their pay date), "Dividends
+  due" in the account summary, upcoming ex-dividend dates / splits / mergers in the order ticket, toasts
+
+*Simplified:* no dividend withholding tax or DRIP; "do not reduce" orders aren't offered; rights offerings, unit
+splits and redemptions aren't simulated; when an acquirer or spun-off company isn't listed here its shares are
+valued at $0 (mergers) or the event is skipped (spin-offs).
 
 **Done when:** a margin account behaves the way IBKR/Schwab paper accounts do on the cases we document
 in tests (short, margin call, split, dividend, DAY order expiry at close).

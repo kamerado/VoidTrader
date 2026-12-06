@@ -31,6 +31,7 @@ export const accountKeys = {
   orders: (id: string, status: string) => ["orders", id, status] as const,
   fills: (id: string) => ["fills", id] as const,
   activity: (id: string) => ["activity", id] as const,
+  corporate: (id: string) => ["corporate", id] as const,
   equity: (id: string, range: string) => ["equity", id, range] as const,
 };
 
@@ -98,13 +99,16 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         ["orders", accountId],
         accountKeys.fills(accountId),
         accountKeys.activity(accountId),
+        accountKeys.corporate(accountId),
       ]) {
         void qc.invalidateQueries({ queryKey: key });
       }
     };
     return stream.subscribeAccount(accountId, (msg: AccountMessage) => {
       refresh();
-      if (msg.type === "margin") {
+      if (msg.type === "corporate") {
+        notify("info", "Corporate action", msg.message);
+      } else if (msg.type === "margin") {
         const title =
           msg.kind === "call"
             ? "Margin call"
@@ -177,6 +181,14 @@ export function useFills(accountId: string | undefined) {
   return useQuery({
     queryKey: accountKeys.fills(accountId ?? ""),
     queryFn: ({ signal }) => broker.fills(accountId!, signal),
+    enabled: !!accountId,
+  });
+}
+
+export function useCorporateActions(accountId: string | undefined) {
+  return useQuery({
+    queryKey: accountKeys.corporate(accountId ?? ""),
+    queryFn: ({ signal }) => broker.corporateActions(accountId!, signal),
     enabled: !!accountId,
   });
 }

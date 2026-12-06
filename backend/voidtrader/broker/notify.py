@@ -116,6 +116,15 @@ async def publish_margin_event(
         )
 
 
+async def publish_corporate_event(redis: Redis | None, account_id: str, message: str) -> None:
+    """A split, dividend, merger … changed this account: clients show it and refetch."""
+    if redis is not None:
+        await redis.publish(
+            account_channel(account_id),
+            json.dumps({"type": "corporate", "account_id": account_id, "message": message}),
+        )
+
+
 async def notify_engine(redis: Redis | None, order_id: str) -> None:
     if redis is not None:
         await redis.publish(BROKER_CONTROL, json.dumps({"order_id": order_id}))

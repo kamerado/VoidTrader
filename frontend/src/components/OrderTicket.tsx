@@ -22,6 +22,7 @@ import {
   validateTicket,
 } from "../ticket";
 import { useToast } from "../toast";
+import { CorporateEvents } from "./CorporateEvents";
 import { MarketStatus, useMarketSession } from "./MarketStatus";
 
 export const TICKET_PRICE_EVENT = "vt:ticket-price";
@@ -243,6 +244,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
   return (
     <form className={`panel ticket ticket-${side}`} onSubmit={submit} aria-label="Order ticket">
       {isStock && <MarketStatus instrument={instrument} compact />}
+      {isStock && <CorporateEvents instrument={instrument} />}
       <div className="seg seg-side" role="group" aria-label="Side">
         {(["buy", "sell"] as const).map((s) => (
           <button

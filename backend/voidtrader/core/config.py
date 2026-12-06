@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     #: Sold out immediately (no grace period) if equity drops below this % of the
     #: maintenance requirement.
     broker_liquidation_pct: Decimal = Decimal(75)
+    #: Apply splits, dividends, symbol changes, mergers and delistings to accounts
+    #: (announcements from Alpaca's corporate actions API).
+    broker_corporate_actions: bool = True
     #: Unscheduled US market closures, e.g. a national day of mourning: "2025-01-09,2026-..."
     market_extra_closures: str = ""
 

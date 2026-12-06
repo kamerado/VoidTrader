@@ -13,9 +13,10 @@ No real money is ever involved.
 live charts with indicators, and a full paper-trading workflow: order ticket with exact cost/fee estimates,
 orders drawn on the chart (drag to modify), positions with live P&L, order history and fills, toasts,
 portfolio page with a P&L curve, and multiple paper accounts.
-Phase 4a (market hours, extended hours, size-limited fills, regulatory fees), 4b (trailing stops,
-bracket / OCO / OTO orders) and 4c (margin accounts, short selling, margin calls) are done; next is 4d
-(stock splits and dividends).
+**Phase 4 (realism pack) is complete:** market hours and extended hours, size-limited fills and
+regulatory fees (4a), trailing stops and bracket / OCO / OTO orders (4b), margin accounts, short selling
+and margin calls (4c), and corporate actions — splits, dividends, mergers (4d). Next is Phase 5
+(strategy SDK and backtester).
 See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
@@ -87,6 +88,10 @@ and the account panel (bottom: positions, orders, history, fills).
   (from Alpaca). If equity drops below the maintenance requirement you get a **margin call** with a deadline;
   ignore it (or fall far enough) and positions are sold for you. Margin interest and borrow fees are charged
   daily. Crypto can't be bought on margin or shorted, as at US brokers.
+- **Corporate actions** happen to your positions as at a real broker: stock splits, dividends (paid on the
+  payable date; short positions owe them), symbol changes, mergers, spin-offs and delistings, from Alpaca's
+  corporate actions feed. Working orders are adjusted the way FINRA requires. The order ticket shows upcoming
+  ex-dividend dates and splits, and the **Corp. actions** tab lists what each event did to your account.
 - **Alt+click** the chart to use that price in the ticket. **Drag** an order line on the chart to move the order.
 - **B** / **S** switch the ticket between buy and sell; **/** jumps to symbol search.
 - **Portfolio** shows your P&L curve and allocation, and manages paper accounts (create cash or margin, switch
@@ -141,6 +146,7 @@ Docker stack on Linux as a smoke test.
 |---|---|
 | `uv run voidtrader seed --source live` | Refresh instruments from Nasdaq Trader + Coinbase (marks delisted ones inactive) |
 | `uv run voidtrader seed --source fixture` | Load the small offline instrument list |
+| `uv run voidtrader corporate-actions` | Fetch split / dividend / merger announcements from Alpaca (the market-data worker also does this every 6 hours and applies them) |
 | `uv run voidtrader assets` | Refresh stock shortable / easy-to-borrow / marginable flags from Alpaca (runs on every API start) |
 | `uv run voidtrader marketdata` | Run the live market-data worker outside Docker |
 | `uv run alembic revision --autogenerate -m "..."` | Create a DB migration after changing models |

@@ -1,11 +1,20 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router";
-import { ApiError, broker, type Account, type Order, type Position, type Snapshot } from "../api";
+import {
+  ApiError,
+  broker,
+  type Account,
+  type CorporateEntry,
+  type Order,
+  type Position,
+  type Snapshot,
+} from "../api";
 import {
   describeOrder,
   sideLabel,
   useAccount,
+  useCorporateActions,
   useFills,
   useOrders,
   usePositions,
@@ -60,13 +69,14 @@ export function livePosition(p: Position, q: Snapshot | undefined): LivePosition
 
 export function liveSummary(account: Account, live: LivePosition[]) {
   const cash = Number(account.cash);
+  const receivable = Number(account.dividends_receivable ?? 0);
   const value = live.reduce((s, p) => s + p.value, 0);
-  const equity = cash + value;
+  const equity = cash + receivable + value;
   const unrealized = live.reduce((s, p) => s + (p.pnl ?? 0), 0);
   const total = equity - Number(account.capital);
   const day =
     account.day_pnl === null ? null : Number(account.day_pnl) + (equity - Number(account.equity));
-  return { cash, value, equity, unrealized, total, day };
+  return { cash, receivable, value, equity, unrealized, total, day };
 }
 
 export function useLivePositions(accountId: string | undefined): LivePosition[] | undefined {
@@ -118,6 +128,16 @@ function Summary({ account, live }: { account: Account; live: LivePosition[] }) 
   const items: [string, string, string?, string?][] = [
     ["Equity", money(s.equity)],
     [loan ? "Margin loan" : "Cash", money(loan ? -s.cash : s.cash)],
+    ...(s.receivable
+      ? [
+          [
+            "Dividends due",
+            money(s.receivable),
+            s.receivable < 0 ? "down" : "",
+            "Earned on the ex-date, paid on the payable date (negative: owed on short positions)",
+          ] as [string, string, string, string],
+        ]
+      : []),
     [
       "Buying power",
       money(Number(account.buying_power)),
@@ -507,7 +527,56 @@ function FillsTab() {
   );
 }
 
-const TABS = ["positions", "orders", "history", "fills"] as const;
+const STATUS_LABEL: Record<CorporateEntry["status"], string> = {
+  done: "",
+  pending: "pending",
+  paid: "paid",
+  canceled: "canceled",
+};
+
+function CorporateTab() {
+  const { accountId } = useAccount();
+  const { data } = useCorporateActions(accountId);
+  if (!data?.length)
+    return (
+      <p className="empty-tab muted">
+        No corporate actions yet. Splits, dividends, symbol changes and mergers of stocks you hold
+        show up here.
+      </p>
+    );
+  return (
+    <table className="grid compact">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Symbol</th>
+          <th>Event</th>
+          <th className="num">Cash</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {data.map((e) => (
+          <tr key={e.id}>
+            <td>{new Date(`${e.effective_date}T12:00:00`).toLocaleDateString()}</td>
+            <td className="sym">{e.instrument.symbol}</td>
+            <td className="memo">{e.memo}</td>
+            <td className={`num ${pnlClass(Number(e.cash))}`}>
+              {Number(e.cash) ? money(Number(e.cash), true) : ""}
+            </td>
+            <td>
+              {e.status === "pending" && e.pay_date
+                ? `${Number(e.cash) < 0 ? "charged" : "pays"} ${new Date(`${e.pay_date}T12:00:00`).toLocaleDateString()}`
+                : STATUS_LABEL[e.status]}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+const TABS = ["positions", "orders", "history", "fills", "corporate"] as const;
 type Tab = (typeof TABS)[number];
 
 export function AccountPanel() {
@@ -522,6 +591,7 @@ export function AccountPanel() {
     orders: `Orders (${open?.length ?? 0})`,
     history: "History",
     fills: "Fills",
+    corporate: "Corp. actions",
   };
 
   return (
@@ -547,6 +617,7 @@ export function AccountPanel() {
         {tab === "orders" && <OpenOrdersTab orders={open ?? []} />}
         {tab === "history" && <HistoryTab orders={closed ?? []} />}
         {tab === "fills" && <FillsTab />}
+        {tab === "corporate" && <CorporateTab />}
       </div>
     </section>
   );
