@@ -116,6 +116,8 @@ class BacktestResult:
     final_positions: list[SdkPosition]
     benchmark: str | None
     benchmark_closes: list[tuple[datetime, float]]
+    #: Every replayed bar of each instrument's finest timeframe: (start, open, high, low, close).
+    prices: dict[str, list[tuple[datetime, float, float, float, float]]]
     plots: dict[str, list[tuple[datetime, float]]]
     logs: list[tuple[datetime, str, str]]
     warnings: list[str]
@@ -234,6 +236,7 @@ class Backtester:
         self._series = []
         self._feed_series: dict[int, int] = {}  # feed -> index into _series
         self._own_catalogue = False
+        self._frames: dict[str, list[HistBar]] = {}
 
         # Account state, refreshed from the database only when it changes (after fills).
         self.account_id = ""
@@ -428,6 +431,7 @@ class Backtester:
             events, feeds, frames = await self._load_events()
             bench_sym, bench = await self._load_benchmark()
             self._add_warnings(frames)
+            self._frames = frames
             self._started = True
 
             await self._refresh()
@@ -454,6 +458,10 @@ class Backtester:
             final_positions=self.positions(),
             benchmark=bench_sym,
             benchmark_closes=bench,
+            prices={
+                sym: [(b.ts, b.open, b.high, b.low, b.close) for b in bars]
+                for sym, bars in self._frames.items()
+            },
             plots=self.plots,
             logs=self.logs,
             warnings=self.warnings,

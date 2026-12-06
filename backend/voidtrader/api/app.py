@@ -12,10 +12,12 @@ from redis.asyncio import Redis
 
 from voidtrader import __version__
 from voidtrader.api.routes import protected, public
+from voidtrader.api.routes_backtest import router as backtest_router
 from voidtrader.api.routes_broker import router as broker_router
 from voidtrader.api.routes_marketdata import router as marketdata_router
 from voidtrader.api.routes_watchlists import router as watchlists_router
 from voidtrader.api.stream import router as stream_router
+from voidtrader.backtest.runner import BacktestRunner
 from voidtrader.broker.config import BrokerConfig
 from voidtrader.core.clock import Clock, LiveClock
 from voidtrader.core.config import Settings, get_settings
@@ -51,9 +53,18 @@ def create_app(
         registry = registry_factory(settings)
         app.state.registry = registry
         app.state.history = HistoryService(registry)
+        app.state.backtests = BacktestRunner(
+            app.state.sessionmaker,
+            settings,
+            registry,
+            isolation=settings.backtest_isolation,
+            max_concurrent=settings.backtest_max_concurrent,
+        )
+        await app.state.backtests.start()
         try:
             yield
         finally:
+            await app.state.backtests.stop()
             await registry.aclose()
             if app.state.redis is not None:
                 await app.state.redis.aclose()
@@ -82,6 +93,7 @@ def create_app(
         marketdata_router,
         watchlists_router,
         broker_router,
+        backtest_router,
         stream_router,
     ):
         app.include_router(router, prefix=API_PREFIX)

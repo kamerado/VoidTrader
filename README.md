@@ -16,8 +16,9 @@ portfolio page with a P&L curve, and multiple paper accounts.
 **Phase 4 (realism pack) is complete:** market hours and extended hours, size-limited fills and
 regulatory fees (4a), trailing stops and bracket / OCO / OTO orders (4b), margin accounts, short selling
 and margin calls (4c), and corporate actions — splits, dividends, mergers (4d).
-**Phase 5a (strategy SDK and backtester) is done:** write a bot in Python and replay years of history
-through the same simulated broker in seconds. Next is 5b (backtests in the browser).
+**Phase 5a and 5b (strategy SDK and backtester) are done:** write a bot in Python, in the browser or in
+your own editor, and replay years of history through the same simulated broker in seconds, with a full
+report. Next is 5c (optimisation and walk-forward testing).
 See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
@@ -101,6 +102,12 @@ and the account panel (bottom: positions, orders, history, fills).
 
 ### Backtesting a bot
 
+Open **Bots** in the web UI, pick a template (blank, SMA crossover, RSI mean reversion) and edit the code in
+the browser. The typed class attributes become a form; choose a period, press **Run backtest** and watch the
+progress. Each finished run has a report (equity vs SPY, drawdown, trades on the price chart, monthly returns,
+metrics, log), and you can tick several runs and **Compare** them. Errors in the code are underlined as you type,
+and a run that crashes points the editor at the failing line.
+
 A bot is a Python class (see [04 — Bots & strategies](docs/04-bots-and-strategies.md#5-voidtraders-bot-design)):
 
 ```python
@@ -128,7 +135,7 @@ class SmaCross(Strategy):
             self.orders.close_position(self.symbol)
 ```
 
-Replay history through the simulated broker and get a report:
+The same file runs from the command line, too:
 
 ```sh
 docker compose exec backend voidtrader backtest voidtrader/sdk/examples/sma_cross.py     --symbol AAPL --tf 5m --start 2024-12-01 --end 2026-12-01 --out data/report.json

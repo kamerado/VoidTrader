@@ -1,5 +1,6 @@
 """Imports every ORM model so ``Base.metadata`` is complete (used by Alembic and tests)."""
 
+from voidtrader.backtest.models import BacktestRun, StrategyCode
 from voidtrader.broker.models import (
     Account,
     EquitySnapshot,
@@ -19,6 +20,7 @@ from voidtrader.watchlists.models import Watchlist, WatchlistItem
 
 __all__ = [
     "Account",
+    "BacktestRun",
     "BarCoverage",
     "BarRow",
     "Base",
@@ -34,6 +36,7 @@ __all__ = [
     "OrderEvent",
     "Position",
     "PositionLot",
+    "StrategyCode",
     "Watchlist",
     "WatchlistItem",
 ]

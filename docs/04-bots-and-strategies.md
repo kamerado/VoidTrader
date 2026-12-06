@@ -219,6 +219,15 @@ through **the same broker code** that live paper trading uses — not a simplifi
 History comes from the same providers as the charts (Alpaca split-adjusted bars, Coinbase) and is cached on
 disk as Parquet, one file per symbol/timeframe/month, so only the first run downloads.
 
+**In the browser (Phase 5b).** The Bots page stores strategies in the database and edits them with Monaco.
+The server parses the code without running it to build the parameter form and flag syntax errors. Pressing
+Run queues a backtest; each one runs in its own process (`python -m voidtrader.backtest.job <id>`, at most
+`VT_BACKTEST_MAX_CONCURRENT` at a time) with a snapshot of the code, writes progress to the database every
+second and saves the report as JSON under `data/reports/`. REST: `/api/v1/strategies`,
+`/api/v1/strategies/inspect`, `/api/v1/strategy-templates`, `/api/v1/backtests` (create, list, get, cancel,
+delete) and `/api/v1/backtests/{id}/report`. The strategy is your own code and runs with the server's
+permissions, the same as the CLI; proper sandboxing arrives with live bots in Phase 6.
+
 **Read results with suspicion.** Survivorship bias (only today's symbols exist), dividends not credited,
 fills from bars instead of real ticks, and above all *overfitting*: if changing `fast` from 20 to 22 turns a
 great result into a bad one, the edge was noise. Phase 5c adds walk-forward testing for exactly this reason.

@@ -31,6 +31,42 @@ def _num(x: float | None) -> float | None:
     return round(x, 6)
 
 
+MAX_CANDLES = 2500
+
+
+def candles(
+    bars: Sequence[tuple[datetime, float, float, float, float]], n: int = MAX_CANDLES
+) -> list[list[Any]]:
+    """At most ``n`` candles: consecutive bars merged in equal groups (so 2 years of
+    5-minute bars become ~2-hour candles), each ``[start, open, high, low, close]``."""
+    if not bars:
+        return []
+    size = max(1, math.ceil(len(bars) / n))
+    out = []
+    for i in range(0, len(bars), size):
+        group = bars[i : i + size]
+        out.append(
+            [
+                group[0][0].isoformat(),
+                group[0][1],
+                max(b[2] for b in group),
+                min(b[3] for b in group),
+                group[-1][4],
+            ]
+        )
+    return out
+
+
+def summary_of(report: dict[str, Any]) -> dict[str, Any]:
+    """The headline numbers stored with a run (for lists and comparisons)."""
+    keys = (
+        "total_return", "cagr", "sharpe", "sortino", "max_drawdown", "trades", "win_rate",
+        "profit_factor", "end_value", "benchmark_return", "fees", "time_in_market",
+    )  # fmt: skip
+    m = report["metrics"]
+    return {k: m.get(k) for k in keys} | {"bars": report["run"]["bars"]}
+
+
 def build_report(result: BacktestResult) -> dict[str, Any]:
     s = result.settings
     stats = compute(result)
@@ -83,6 +119,7 @@ def build_report(result: BacktestResult) -> dict[str, Any]:
             for p in result.final_positions
         ],
         "plots": {name: downsample(pts) for name, pts in result.plots.items()},
+        "prices": {sym: candles(bars) for sym, bars in result.prices.items()},
         "logs": [[ts.isoformat(), lvl, msg] for ts, lvl, msg in result.logs[:2000]],
         "warnings": result.warnings,
         "run": {"bars": result.bars, "ticks": result.ticks, "seconds": round(result.elapsed, 3)},

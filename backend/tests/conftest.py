@@ -22,12 +22,14 @@ TEST_KEY = "test-api-key"
 
 
 @pytest.fixture
-def settings() -> Settings:
+def settings(tmp_path) -> Settings:
     return Settings(
         env="test",
         api_key=SecretStr(TEST_KEY),
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="",
+        data_dir=tmp_path,
+        backtest_isolation="inline",
     )
 
 

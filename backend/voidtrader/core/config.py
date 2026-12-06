@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:8080"]
     #: Local files: cached historical bars for backtests (data/bars/...), reports.
     data_dir: Path = Path("data")
+    #: Backtests from the UI run in their own process ("process"); "inline" is for tests.
+    backtest_isolation: Literal["process", "inline"] = "process"
+    #: How many backtests may run at the same time (each uses one CPU core).
+    backtest_max_concurrent: int = 2
 
     # Market data — crypto (Coinbase, public, no key)
     coinbase_ws_url: str = "wss://ws-feed.exchange.coinbase.com"

@@ -2,7 +2,9 @@ import type { ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router";
 import { useAuth } from "./auth";
 import { Layout } from "./components/Layout";
-import { ComingSoon } from "./pages/ComingSoon";
+import { BacktestComparePage } from "./pages/BacktestComparePage";
+import { BacktestReportPage } from "./pages/BacktestReportPage";
+import { BotsPage } from "./pages/BotsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MarketsPage } from "./pages/MarketsPage";
 import { PortfolioPage } from "./pages/PortfolioPage";
@@ -29,14 +31,10 @@ export function App() {
         <Route path="/trade" element={<TradePage />} />
         <Route path="/trade/:instrumentId" element={<TradePage />} />
         <Route path="/portfolio" element={<PortfolioPage />} />
-        <Route
-          path="/bots"
-          element={
-            <ComingSoon title="Bots" phase="Phase 5–6">
-              Strategy editor, backtester and live paper bots.
-            </ComingSoon>
-          }
-        />
+        <Route path="/bots" element={<BotsPage />} />
+        <Route path="/bots/compare" element={<BacktestComparePage />} />
+        <Route path="/bots/runs/:runId" element={<BacktestReportPage />} />
+        <Route path="/bots/:strategyId" element={<BotsPage />} />
         <Route path="*" element={<Navigate to="/trade" replace />} />
       </Route>
     </Routes>

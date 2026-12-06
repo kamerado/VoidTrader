@@ -202,11 +202,21 @@ download.
 split-adjusted); margin checks run hourly in a backtest (live: every few seconds); the strategy file runs as ordinary
 Python, so only load strategies you trust.
 
-### 5b: Backtests in the UI
-- Strategy editor in the browser (Monaco) with the examples as templates; parameter form generated from the class
-- Run backtests from the UI with progress; saved runs
-- Report page: equity and drawdown charts vs the benchmark, monthly returns heatmap, trade list, trades marked on the
-  price chart, custom plots, logs; compare runs side by side
+### 5b: Backtests in the UI ✅
+- **Bots page** (`/bots`): strategies are saved in the database and edited in the browser with Monaco (Python
+  highlighting, completions for the SDK, Ctrl+S). New strategies start from a blank template or the examples
+- **Parameter form generated from the class**: the code is parsed on the server (never run) to find strategy
+  classes, typed parameters, their defaults and `#:` help comments, and syntax errors, which are marked in the
+  editor as you type
+- **Runs from the UI**: period presets, cash or margin account, spread, fill model, benchmark. Each run executes in
+  its own Python process (a slow or crashing bot can't affect the server and can be canceled), at most two at a
+  time with the rest queued; progress is shown live. Runs keep a copy of the code they ran, survive a server
+  restart (queued runs resume) and store their report under `data/reports/`. A failing run reports the error with
+  only the strategy's own traceback lines and points the editor at the line (migration 0010)
+- **Report page**: headline metrics, equity vs the benchmark with a drawdown pane, price candles with buy/sell
+  markers, custom `self.plot()` lines, monthly returns heatmap, all metrics with explanations, trade list, open
+  positions, log and warnings
+- **Compare** up to six runs: overlaid return curves and a metrics table with the better value highlighted
 
 ### 5c: Optimisation and more examples
 - Parameter optimisation (grid / random) and **walk-forward** analysis (optimise on one window, test on the next),
@@ -215,7 +225,7 @@ Python, so only load strategies you trust.
 - Optional tick/quote history for intraday-sensitive strategies
 
 **Done when:** I write an SMA-cross bot, backtest it on 2 years of AAPL 5-min bars in under a minute, and get a full
-report. ✅ (5a)
+report. ✅ (5a), and do the same from the browser. ✅ (5b)
 
 ## Phase 6: Live paper bots
 - Sandboxed bot runner (separate processes, resource limits), bound to dedicated paper (sub-)accounts
