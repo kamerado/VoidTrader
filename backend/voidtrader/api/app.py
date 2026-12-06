@@ -7,14 +7,19 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
 from voidtrader import __version__
+from voidtrader.api import bot_api
+from voidtrader.api.bot_stream import router as bot_stream_router
 from voidtrader.api.routes import protected, public
 from voidtrader.api.routes_backtest import router as backtest_router
 from voidtrader.api.routes_bots import router as bots_router
 from voidtrader.api.routes_broker import router as broker_router
+from voidtrader.api.routes_connect import router as connect_router
+from voidtrader.api.routes_hooks import router as hooks_router
 from voidtrader.api.routes_marketdata import router as marketdata_router
 from voidtrader.api.routes_watchlists import router as watchlists_router
 from voidtrader.api.stream import router as stream_router
@@ -74,7 +79,11 @@ def create_app(
     app = FastAPI(
         title="VoidTrader API",
         version=__version__,
-        description="Paper-trading platform API. Authenticate with `X-API-Key` or a Bearer token.",
+        description=(
+            "Paper-trading platform API. Authenticate with `X-API-Key` or a Bearer token. "
+            "External bots use the Alpaca-compatible API under `/api/bot` with a per-account "
+            "API key (`APCA-API-KEY-ID` / `APCA-API-SECRET-KEY`)."
+        ),
         lifespan=lifespan,
         docs_url=f"{API_PREFIX}/docs",
         openapi_url=f"{API_PREFIX}/openapi.json",
@@ -96,8 +105,15 @@ def create_app(
         broker_router,
         backtest_router,
         bots_router,
+        connect_router,
         stream_router,
     ):
         app.include_router(router, prefix=API_PREFIX)
+    # Ways in from outside: the Alpaca-compatible bot API and webhook URLs.
+    app.include_router(bot_api.router, prefix=bot_api.PREFIX)
+    app.include_router(bot_stream_router, prefix=bot_api.PREFIX)
+    app.include_router(hooks_router, prefix="/api")
+    app.add_exception_handler(bot_api.AlpacaError, bot_api.alpaca_error_handler)
+    app.add_exception_handler(RequestValidationError, bot_api.validation_handler)
     logging.getLogger(__name__).info("VoidTrader %s starting (env=%s)", __version__, settings.env)
     return app

@@ -19,9 +19,10 @@ and margin calls (4c), and corporate actions — splits, dividends, mergers (4d)
 **Phase 5 (strategy SDK and backtester) is complete:** write a bot in Python, in the browser or in
 your own editor, replay years of history through the same simulated broker in seconds with a full
 report, and optimise its parameters with walk-forward testing to see whether they hold up on unseen data.
-**Phase 6 (live paper bots) is under way:** 6a is done — run a backtested strategy live on its own paper
-account, unattended, with platform-enforced guardrails, a kill switch, a live dashboard and restart recovery.
-Next are the public bot API and webhook signals (6b).
+**Phase 6 (live paper bots) is under way:** run a backtested strategy live on its own paper account,
+unattended, with platform-enforced guardrails, a kill switch, a live dashboard and restart recovery (6a);
+let bots written in any language trade through an Alpaca-compatible API, and turn TradingView alerts into
+orders with webhooks (6b). Next: more templates and the backtest-vs-live check (6c).
 See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
@@ -181,6 +182,36 @@ Each bot runs in its own process as an unprivileged user, with memory and file l
 handler. That keeps a broken bot from taking others down; it is not a security boundary against
 malicious code (see [bots & strategies §5.3](docs/04-bots-and-strategies.md)), so only run code you trust.
 
+### Connecting outside bots and alerts
+
+The **Connect** page makes two kinds of doors into a paper account. Both get the same guardrails as live bots
+(orders per day, largest order and position, and a daily loss limit after which only orders that reduce a
+position go through).
+
+**API keys — for bots that run elsewhere, in any language.** VoidTrader serves Alpaca's Trading API and
+Market Data API, one paper account per key, so code written for Alpaca runs unchanged with a new base URL:
+
+```python
+from alpaca.trading.client import TradingClient          # pip install alpaca-py
+trading = TradingClient("VK…", "secret…", url_override="http://localhost:8080/api/bot")
+trading.get_account()
+```
+
+Supported: account, clock, calendar, assets, orders (market, limit, stop, stop-limit, trailing stop, bracket /
+OCO / OTO, notional market orders, client order ids), replace and cancel, positions and closing them; bars
+(1Min–1Day), latest quotes, trades and bars; the trade-updates stream (`ws://…/api/bot/stream`) and live
+quotes, trades and minute bars (`ws://…/api/bot/v2/iex` for stocks, `ws://…/api/bot/v1beta3/crypto/us`
+for crypto). Auction orders, options, transfers and account activities are not. Positions' `avg_entry_price`
+includes commissions (your break-even price). 200 requests a minute per key. The secret is shown once.
+
+**Webhooks — for alerts.** A secret URL (`/api/hooks/<token>`) turns each alert message into an order, e.g. a
+TradingView alert with the message `{"symbol": "{{ticker}}", "action": "{{strategy.order.action}}",
+"qty": "{{strategy.order.contracts}}"}`. Actions are buy, sell, close and cancel; limit/stop orders and
+take-profit/stop-loss work too. Every signal is logged on the Connect page, accepted or not, and you can
+send test signals from there. TradingView can only reach a public HTTPS address: if VoidTrader runs at
+home, publish just `/api/hooks/` through a tunnel or reverse proxy. The URL is the password — rotate it if
+it leaks.
+
 ### How live data flows
 
 ```
@@ -220,6 +251,8 @@ npm run dev
 ```sh
 cd backend  && uv run pytest && uv run ruff check . && uv run mypy voidtrader
 cd frontend && npm test && npm run lint && npm run build
+# Alpaca compatibility (alpaca-py against a running server; optional, heavier dependencies):
+cd backend  && uv run --group compat pytest tests/test_alpaca_compat.py
 ```
 CI (`.github/workflows/ci.yml`) runs all of these on **Ubuntu and Windows**, then boots the full
 Docker stack on Linux as a smoke test.

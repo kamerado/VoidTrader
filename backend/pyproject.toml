@@ -17,12 +17,16 @@ dependencies = [
     "tzdata>=2024.1",
     "polars>=1.20",
     "aiosqlite>=0.20",
+    "msgpack>=1.2.4",
 ]
 
 [project.scripts]
 voidtrader = "voidtrader.cli:main"
 
 [dependency-groups]
+compat = [
+    "alpaca-py>=0.45.0",
+]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",

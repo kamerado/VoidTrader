@@ -53,30 +53,19 @@ async def cancel_open_orders(
     account_id: str,
     now: datetime,
     reason: str,
+    instrument_id: str | None = None,
 ) -> int:
-    """Cancel every working order on the account. Returns how many were canceled."""
+    """Cancel every working order on the account (or on one instrument). Returns how many
+    were canceled."""
+    base = [Order.account_id == account_id, Order.status.in_(PENDING_STATUSES)]
+    if instrument_id is not None:
+        base.append(Order.instrument_id == instrument_id)
     async with maker() as s:
         ids = list(
-            (
-                await s.execute(
-                    select(Order.id).where(
-                        Order.account_id == account_id,
-                        Order.status.in_(PENDING_STATUSES),
-                        Order.parent_id.is_(None),
-                    )
-                )
-            ).scalars()
+            (await s.execute(select(Order.id).where(*base, Order.parent_id.is_(None)))).scalars()
         )
         ids += list(
-            (
-                await s.execute(
-                    select(Order.id).where(
-                        Order.account_id == account_id,
-                        Order.status.in_(PENDING_STATUSES),
-                        Order.parent_id.is_not(None),
-                    )
-                )
-            ).scalars()
+            (await s.execute(select(Order.id).where(*base, Order.parent_id.is_not(None)))).scalars()
         )
     n = 0
     for oid in ids:

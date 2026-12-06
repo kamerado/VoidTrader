@@ -13,6 +13,7 @@ from voidtrader.broker.models import (
     Position,
     PositionLot,
 )
+from voidtrader.connect.models import ApiKey, Webhook, WebhookEvent
 from voidtrader.corporate.models import CorporateAction, CorporateActionEntry
 from voidtrader.db import Base
 from voidtrader.marketdata.store import BarCoverage, BarRow
@@ -21,6 +22,7 @@ from voidtrader.watchlists.models import Watchlist, WatchlistItem
 
 __all__ = [
     "Account",
+    "ApiKey",
     "BacktestRun",
     "BarCoverage",
     "BarRow",
@@ -44,4 +46,6 @@ __all__ = [
     "StrategyCode",
     "Watchlist",
     "WatchlistItem",
+    "Webhook",
+    "WebhookEvent",
 ]

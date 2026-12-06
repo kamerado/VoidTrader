@@ -200,6 +200,12 @@ VoidTrader/
   filesystem-isolated, so it guards against bugs, not hostile code. Later: one container per bot with no
   network, if VoidTrader ever runs code the owner didn't write.
 - Platform API uses API keys (for bots) and session auth (for UI) from day one, even single-user.
+- External bots (Phase 6b) get their own key pair per paper account (`VK…` id + secret), separate from the
+  platform key: it can only see and trade that account, can be read-only, is rate-limited (200/min) and is
+  revoked by deleting it. Secrets and webhook URL tokens are random, shown once, and stored only as SHA-256
+  hashes. The webhook URL is public by design (TradingView can't send headers), so its token is the
+  credential: rotate it if it leaks, and when exposing VoidTrader for webhooks, publish only `/api/hooks/`
+  over HTTPS (tokens appear in reverse-proxy access logs unless those are configured not to log paths).
 
 ## 10. Open questions (decide when we reach them)
 

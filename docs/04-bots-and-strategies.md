@@ -170,9 +170,11 @@ to the tick).
 
 1. **Hosted** (pattern B): upload/edit the strategy in the VoidTrader UI. The platform runs it in a sandboxed
    worker process attached to a paper account, or in the backtester.
-2. **External** (pattern A): the same SDK (or any language) connects to VoidTrader's **public REST + WebSocket
-   API**, which is modelled on real broker APIs (Alpaca-style). Bots built this way are easy to port to
-   real brokers later, which is a big plus for a practice platform.
+2. **External** (pattern A, Phase 6b): code in any language trades through VoidTrader's **public REST +
+   WebSocket API**, which is Alpaca's Trading API v2 and Market Data API served for one paper account per
+   API key (`/api/bot`, headers `APCA-API-KEY-ID` / `APCA-API-SECRET-KEY`). alpaca-py and other Alpaca
+   clients work by changing the base URL, so a bot practised here can move to a real Alpaca account
+   unchanged — a big plus for a practice platform. Keys can be read-only, and carry guardrails (below).
 
 ### 5.3 Bot runtime & controls (Phase 6a)
 - **One bot = one paper account.** A bot is a strategy's code, class and parameters frozen at creation
@@ -220,8 +222,16 @@ other people's code would need one container per bot with no network (see archit
 - Templates are just SDK strategies with a parameter form: Grid, DCA, Rebalance, TWAP, Trailing-TP.
 - The visual builder produces a rule tree (JSON) that a generic `RuleStrategy` interprets. The same engine,
   backtester and risk controls apply.
-- **Webhook signals**: accept TradingView-style alert webhooks (`{"symbol":"AAPL","action":"buy","qty":10}`),
-  as real traders use them to bridge Pine Script to brokers.
+- **Webhook signals** (Phase 6b): a secret URL per webhook (`POST /api/hooks/<token>`) accepts
+  TradingView-style alerts (`{"symbol":"AAPL","action":"buy","qty":10}`, sent as text/plain, or a text line
+  like `buy 10 AAPL`), as real traders use them to bridge Pine Script to brokers. Actions: buy, sell, close
+  (cancel the symbol's orders and flatten), cancel; optional order type, limit/stop prices, time in force,
+  take-profit/stop-loss (a bracket), extended hours and a client order id against repeats. Symbols may be
+  spelled the TradingView way (`COINBASE:BTCUSD`, `NASDAQ:AAPL`). A webhook can have a default quantity and
+  an allow-list of symbols, can be paused, and logs every signal with its outcome. 30 signals a minute.
+- **Guardrails for API keys and webhooks** are the live-bot ones applied per order: orders per day,
+  largest order, largest position, and a daily loss limit after which only orders that reduce a position
+  are accepted until the next day (a drawdown limit needs continuous watching, so it is for hosted bots).
 
 ### 5.5 Optimisation (Phase 5c)
 Grid or random search over parameters, then **walk-forward** analysis: optimise on window N, test on N+1, roll.

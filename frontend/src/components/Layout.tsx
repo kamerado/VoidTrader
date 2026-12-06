@@ -15,6 +15,7 @@ const NAV = [
   { to: "/portfolio", label: "Portfolio" },
   { to: "/bots", label: "Bots" },
   { to: "/live", label: "Live" },
+  { to: "/connect", label: "Connect" },
 ];
 
 const FEED_CLASS: Record<string, string> = {

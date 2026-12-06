@@ -246,8 +246,8 @@ report. ✅ (5a), and do the same from the browser. ✅ (5b), and can check whet
 - ✅ (6a) Sandboxed bot runner (separate processes, resource limits), bound to dedicated paper (sub-)accounts
 - ✅ (6a) Platform-enforced risk guardrails, kill switch, auto-stop on errors/limits
 - ✅ (6a) Bot dashboard: status, P&L, equity, orders, logs, custom plots. State persistence + reconciliation on restart
-- (6b) **Public bot API** (REST + WS, Alpaca-style) so external bots in any language can trade the paper accounts
-- (6b) Webhook signal endpoint (TradingView-alert style)
+- ✅ (6b) **Public bot API** (REST + WS, Alpaca-style) so external bots in any language can trade the paper accounts
+- ✅ (6b) Webhook signal endpoint (TradingView-alert style)
 - (6c) Template bots: Grid and DCA (✅ 5c examples), Rebalance, TWAP
 - (6c) Backtest-vs-live consistency check: replay a bot's live period in the backtester and compare the fills
 
@@ -256,6 +256,13 @@ user code and talks to the supervisor over stdin/stdout only (no database or Red
 feeds it closed bars at the same moment the backtester would, places its orders through the normal OMS after
 the guardrail checks, and records which orders are the bot's. The API only records the desired state
 (running/stopped), so the kill switch's close-out works even when the supervisor is down.
+
+**6b as built:** the public API *is* Alpaca's Trading API v2 and Market Data API (REST and both WebSocket
+streams, JSON or msgpack), served under `/api/bot` for one paper account per API key — so alpaca-py and
+other Alpaca clients work by changing the base URL, and a bot can later move to a real Alpaca account. A
+test drives the real alpaca-py SDK against a running server. Webhooks accept TradingView-style JSON or a
+one-line text command at a secret URL. Both apply guardrails as a gate on each order (order count and size,
+and a daily loss limit after which only reducing orders pass).
 
 **Done when:** the same SMA-cross code that was backtested runs live on paper for a week, unattended,
 and its fills are consistent with what the backtester would have produced for that week.
