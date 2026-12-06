@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from voidtrader.broker.fees import FeeSchedule
+from voidtrader.broker.margin import MarginRules
 from voidtrader.core.config import Settings
 from voidtrader.core.money import to_decimal
 from voidtrader.marketdata.types import parse_ts
@@ -21,6 +22,7 @@ class BrokerConfig:
     market_timeout: float = 10.0
     fill_model: str = "size_limited"
     collar_pct: Decimal = Decimal(10)
+    margin: MarginRules = field(default_factory=MarginRules)
 
     @classmethod
     def from_settings(cls, s: Settings) -> BrokerConfig:
@@ -41,6 +43,20 @@ class BrokerConfig:
             market_timeout=s.broker_market_timeout,
             fill_model=s.broker_fill_model,
             collar_pct=s.broker_collar_pct,
+            margin=MarginRules(
+                initial_pct=s.broker_margin_initial_pct,
+                maint_long_pct=s.broker_margin_maint_long_pct,
+                maint_short_pct=s.broker_margin_maint_short_pct,
+                min_equity=s.broker_margin_min_equity,
+                day_trading=s.broker_day_trading_rules,
+                pdt_min_equity=s.broker_pdt_min_equity,
+                margin_rate=s.broker_margin_rate,
+                borrow_rate_etb=s.broker_borrow_rate_etb,
+                borrow_rate_htb=s.broker_borrow_rate_htb,
+                maint_call_days=s.broker_maint_call_days,
+                regt_call_days=s.broker_regt_call_days,
+                liquidation_pct=s.broker_liquidation_pct,
+            ),
         )
 
 

@@ -2,7 +2,14 @@ import { useMutation } from "@tanstack/react-query";
 import { useState, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router";
 import { ApiError, broker, type Account, type Order, type Position, type Snapshot } from "../api";
-import { describeOrder, useAccount, useFills, useOrders, usePositions } from "../account";
+import {
+  describeOrder,
+  sideLabel,
+  useAccount,
+  useFills,
+  useOrders,
+  usePositions,
+} from "../account";
 import { formatDecimal } from "../format";
 import { useLiveQuotes } from "../hooks";
 import { useToast } from "../toast";
@@ -36,9 +43,11 @@ export interface LivePosition {
   pnlPct: number | null;
 }
 
-/** Marks longs at the live bid (what you could sell for), like the server does. */
+/** Marks longs at the live bid (what you could sell for) and shorts at the ask (what
+ * buying back would cost), like the server does. */
 export function livePosition(p: Position, q: Snapshot | undefined): LivePosition {
-  const raw = q?.bid ?? q?.last ?? p.mark_price;
+  const short = Number(p.qty) < 0;
+  const raw = (short ? q?.ask : q?.bid) ?? q?.last ?? p.mark_price;
   const mark = raw ? Number(raw) : null;
   const qty = Number(p.qty) * Number(p.instrument.multiplier);
   const cost = Number(p.cost_basis);
@@ -46,7 +55,7 @@ export function livePosition(p: Position, q: Snapshot | undefined): LivePosition
     return { position: p, mark, value: Number(p.market_value ?? cost), pnl: null, pnlPct: null };
   const value = Math.round(qty * mark * 100) / 100;
   const pnl = value - cost;
-  return { position: p, mark, value, pnl, pnlPct: cost ? (pnl / cost) * 100 : null };
+  return { position: p, mark, value, pnl, pnlPct: cost ? (pnl / Math.abs(cost)) * 100 : null };
 }
 
 export function liveSummary(account: Account, live: LivePosition[]) {
@@ -66,12 +75,58 @@ export function useLivePositions(accountId: string | undefined): LivePosition[] 
   return data?.map((p) => livePosition(p, quotes.get(p.instrument.id)));
 }
 
+const LEVERAGE_HELP: Record<Account["leverage"], string> = {
+  cash: "Cash only: you can spend the cash you have",
+  regt: "Reg-T margin: new positions need 50% of their value (2x)",
+  intraday:
+    "Intraday margin: during the day positions only need maintenance margin (~4x); " +
+    "what you hold at the close must fit 50% (2x) or a Reg-T call follows",
+};
+
+const LEVERAGE_LABEL: Record<Account["leverage"], string> = {
+  cash: "1x",
+  regt: "2x",
+  intraday: "4x intraday",
+};
+
+/** Open margin calls: what's owed and when positions get sold. */
+export function MarginCallBanner({ account }: { account: Account }) {
+  if (!account.margin_calls.length) return null;
+  return (
+    <div className="margin-call" role="alert">
+      {account.margin_calls.map((c) => (
+        <div key={c.id}>
+          <b>{c.kind === "regt" ? "Reg-T call" : "Margin call"}:</b> deposit{" "}
+          <b>{money(Number(c.amount))}</b> or reduce positions by{" "}
+          <b>
+            {new Date(c.due_at).toLocaleString(undefined, {
+              dateStyle: "medium",
+              timeStyle: "short",
+            })}
+          </b>
+          , or positions will be sold for you.
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Summary({ account, live }: { account: Account; live: LivePosition[] }) {
   const s = liveSummary(account, live);
-  const items: [string, string, string?][] = [
+  const margin = account.type === "margin";
+  const loan = margin && s.cash < 0;
+  const items: [string, string, string?, string?][] = [
     ["Equity", money(s.equity)],
-    ["Cash", money(s.cash)],
-    ["Buying power", money(Number(account.buying_power))],
+    [loan ? "Margin loan" : "Cash", money(loan ? -s.cash : s.cash)],
+    [
+      "Buying power",
+      money(Number(account.buying_power)),
+      undefined,
+      margin
+        ? `${LEVERAGE_HELP[account.leverage]}. Overnight: ${money(Number(account.overnight_buying_power))}; ` +
+          `crypto / non-marginable: ${money(Number(account.non_marginable_buying_power))}`
+        : undefined,
+    ],
     ["Unrealized P&L", money(s.unrealized, true), pnlClass(s.unrealized)],
     [
       "Realized P&L",
@@ -81,15 +136,43 @@ function Summary({ account, live }: { account: Account; live: LivePosition[] }) 
     ["Today", money(s.day, true), pnlClass(s.day)],
     ["Total P&L", money(s.total, true), pnlClass(s.total)],
   ];
+  if (margin) {
+    const maint = Number(account.maintenance_margin);
+    const excess = s.equity - maint;
+    items.push(
+      ["Leverage", LEVERAGE_LABEL[account.leverage], undefined, LEVERAGE_HELP[account.leverage]],
+      [
+        "Maintenance",
+        money(maint),
+        undefined,
+        "Equity must stay above this, or you get a margin call",
+      ],
+      [
+        "Excess",
+        money(excess),
+        excess < 0 ? "down" : "",
+        "Equity minus maintenance margin: how far prices can move against you before a margin call",
+      ],
+      [
+        "Day trades",
+        `${account.day_trades} / 5 days`,
+        undefined,
+        "Positions opened and closed the same day, over the last 5 trading days",
+      ],
+    );
+  }
   return (
-    <div className="summary">
-      {items.map(([label, value, cls]) => (
-        <div key={label} className="stat">
-          <span className="muted">{label}</span>
-          <b className={cls}>{value}</b>
-        </div>
-      ))}
-    </div>
+    <>
+      <MarginCallBanner account={account} />
+      <div className="summary">
+        {items.map(([label, value, cls, help]) => (
+          <div key={label} className="stat" title={help}>
+            <span className="muted">{label}</span>
+            <b className={cls}>{value}</b>
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -104,7 +187,7 @@ function PositionsTab({ live }: { live: LivePosition[] }) {
       broker.placeOrder({
         account_id: account!.id,
         instrument_id: p.instrument.id,
-        side: "sell",
+        side: Number(p.qty) < 0 ? "buy" : "sell",
         type: "market",
         qty,
         tif: "day",
@@ -124,7 +207,9 @@ function PositionsTab({ live }: { live: LivePosition[] }) {
           <th>Symbol</th>
           <th className="num">Qty</th>
           <th className="num">Avg cost</th>
-          <th className="num">Mark (bid)</th>
+          <th className="num" title="Bid for longs, ask for shorts">
+            Mark
+          </th>
           <th className="num">Value</th>
           <th className="num">Unrealized P&L</th>
           <th className="num">%</th>
@@ -133,13 +218,31 @@ function PositionsTab({ live }: { live: LivePosition[] }) {
       </thead>
       <tbody>
         {live.map(({ position: p, mark, value, pnl, pnlPct }) => {
+          const short = Number(p.qty) < 0;
+          const exitSide = short ? "buy" : "sell";
           const committed = (open ?? [])
-            .filter((o) => o.instrument_id === p.instrument.id && o.side === "sell")
+            .filter(
+              (o) =>
+                o.instrument_id === p.instrument.id &&
+                o.side === exitSide &&
+                o.status !== "held" &&
+                (!short || o.position_effect === "close"),
+            )
             .reduce((s, o) => s + Number(o.qty) - Number(o.filled_qty), 0);
-          const sellable = String(Math.max(0, Number(p.qty) - committed));
+          const sellable = String(Math.max(0, Math.abs(Number(p.qty)) - committed));
           return (
             <tr key={p.instrument.id} onClick={() => navigate(`/trade/${p.instrument.id}`)}>
-              <td className="sym">{p.instrument.symbol}</td>
+              <td className="sym">
+                {p.instrument.symbol}
+                {short && (
+                  <span
+                    className="tag short-tag"
+                    title="Short position: you profit if the price falls"
+                  >
+                    short
+                  </span>
+                )}
+              </td>
               <td className="num">{formatDecimal(p.qty)}</td>
               <td className="num">{formatDecimal(p.avg_price)}</td>
               <td className="num">{mark === null ? "—" : formatDecimal(String(mark))}</td>
@@ -156,7 +259,7 @@ function PositionsTab({ live }: { live: LivePosition[] }) {
                       disabled={close.isPending}
                       onClick={() => close.mutate({ p, qty: sellable })}
                     >
-                      Sell {formatDecimal(sellable)} at market
+                      {short ? "Buy" : "Sell"} {formatDecimal(sellable)} at market
                     </button>
                     <button className="btn-ghost small-btn" onClick={() => setConfirming(null)}>
                       Keep
@@ -168,7 +271,7 @@ function PositionsTab({ live }: { live: LivePosition[] }) {
                     disabled={Number(sellable) <= 0}
                     title={
                       committed
-                        ? "Part of this position is already in working sell orders"
+                        ? `Part of this position is already in working ${short ? "cover" : "sell"} orders`
                         : undefined
                     }
                     onClick={() => setConfirming(p.instrument.id)}
@@ -263,7 +366,9 @@ function OpenOrdersTab({ orders }: { orders: Order[] }) {
                 </span>
               )}
             </td>
-            <td className={o.side === "buy" ? "up" : "down"}>{o.side.toUpperCase()}</td>
+            <td className={o.side === "buy" ? "up" : "down"}>
+              {sideLabel(o.side, o.position_effect).toUpperCase()}
+            </td>
             <td>
               {o.type.replace("_", " ")}
               {o.triggered ? " (triggered)" : ""}
@@ -331,7 +436,9 @@ function HistoryTab({ orders }: { orders: Order[] }) {
           <tr key={o.id}>
             <td>{time(o.closed_at ?? o.updated_at)}</td>
             <td className="sym">{o.symbol}</td>
-            <td className={o.side === "buy" ? "up" : "down"}>{o.side.toUpperCase()}</td>
+            <td className={o.side === "buy" ? "up" : "down"}>
+              {sideLabel(o.side, o.position_effect).toUpperCase()}
+            </td>
             <td>{o.type.replace("_", " ")}</td>
             <td className="num">
               {formatDecimal(o.filled_qty)} / {formatDecimal(o.qty)}
@@ -374,7 +481,17 @@ function FillsTab() {
           <tr key={f.id}>
             <td>{time(f.ts)}</td>
             <td className="sym">{f.symbol}</td>
-            <td className={f.side === "buy" ? "up" : "down"}>{f.side.toUpperCase()}</td>
+            <td className={f.side === "buy" ? "up" : "down"}>
+              {sideLabel(
+                f.side,
+                f.position_effect === "both" ? "close" : f.position_effect,
+              ).toUpperCase()}
+              {f.day_trade && (
+                <span className="tag" title="Day trade: closed a position opened the same day">
+                  DT
+                </span>
+              )}
+            </td>
             <td className="num">{formatDecimal(f.qty)}</td>
             <td className="num">{formatDecimal(f.price)}</td>
             <td className="num">{money(Number(f.notional))}</td>

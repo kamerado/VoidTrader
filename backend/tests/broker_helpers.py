@@ -59,7 +59,16 @@ class Env:
     def __init__(self, maker, redis, clock, account):
         self.maker, self.redis, self.clock, self.account = maker, redis, clock, account
         self.snaps: dict[str, L1Snapshot] = {}
+        self.cfg = CFG
         self.engine = SimExchange(maker, redis, CFG, clock, self.snaps.get)
+
+    def use_cfg(self, cfg):
+        self.cfg = cfg
+        self.engine.cfg = cfg
+
+    def quote_for(self, iid):
+        snap = self.snaps.get(iid)
+        return None if snap is None else QuoteView(snap.bid, snap.ask, snap.last, snap.quote_ts)
 
     async def inst(self, symbol):
         async with self.maker() as s:
@@ -91,7 +100,8 @@ class Env:
             **kw,
         )
         async with self.maker() as s:
-            order, _ = await _oms.place_order(s, r, q, self.clock.now(), CFG)
+            quotes = {iid: v for iid in self.snaps if (v := self.quote_for(iid))}
+            order, _ = await _oms.place_order(s, r, q, self.clock.now(), self.cfg, quotes)
         self.engine.on_order_notice(order.id)
         # Like the API: also hand the engine any linked legs (OCO partners work at once).
         async with self.maker() as s:

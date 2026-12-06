@@ -2,8 +2,11 @@
 // strings; cost estimates are display-only floats. The server re-checks everything.
 
 import type {
+  AccountType,
   AssetClass,
   BrokerConfig,
+  Instrument,
+  Leverage,
   Order,
   OrderClass,
   OrderType,
@@ -193,6 +196,113 @@ export interface Limits {
   /** Sell: quantity you hold that isn't already committed to other sell orders. */
   available: string | null;
   buyingPower: number | null;
+  /** The current position and what working exits already cover (enables short rules). */
+  position?: PositionContext;
+  margin?: MarginContext;
+}
+
+export interface PositionContext {
+  /** Signed: negative = short. */
+  held: number;
+  committedSells: number;
+  committedCovers: number;
+}
+
+export interface MarginContext {
+  accountType: AccountType;
+  leverage: Leverage;
+  /** Equity not yet claimed by positions and orders (the server's "excess"). */
+  excess: number;
+  cfg: BrokerConfig;
+  instrument: Pick<
+    Instrument,
+    "symbol" | "asset_class" | "shortable" | "marginable" | "maint_margin_pct" | "multiplier"
+  >;
+}
+
+export type Effect = "open" | "close";
+
+const formatQty = (n: number) => String(Number(n.toPrecision(12)));
+
+/** Does the order reduce the position or open/increase one? Mirrors the server, which
+ * refuses one order that would flip a position from long to short (or back). */
+export function positionEffect(
+  side: Side,
+  qty: number,
+  pos: PositionContext,
+  margin: boolean,
+): { effect: Effect; problem: string | null } {
+  const fmt = formatQty;
+  if (side === "sell" && pos.held > 0) {
+    const free = pos.held - pos.committedSells;
+    if (qty <= free) return { effect: "close", problem: null };
+    if (margin && pos.committedSells === 0)
+      return {
+        effect: "close",
+        problem: `You hold ${fmt(pos.held)}: sell ${fmt(pos.held)} to close first, then sell short in a separate order.`,
+      };
+    return {
+      effect: "close",
+      problem: `You can sell at most ${fmt(free)}${margin ? "" : " (cash accounts can't short)"}.`,
+    };
+  }
+  if (side === "buy" && pos.held < 0) {
+    const short = -pos.held;
+    const free = short - pos.committedCovers;
+    if (qty <= free) return { effect: "close", problem: null };
+    return {
+      effect: "close",
+      problem:
+        pos.committedCovers === 0
+          ? `You're short ${fmt(short)}: buy ${fmt(short)} to cover first, then buy more in a separate order.`
+          : `Only ${fmt(free)} left to cover (the rest has cover orders working).`,
+    };
+  }
+  return { effect: "open", problem: null };
+}
+
+/** Why this instrument can't be sold short from this account, if it can't. */
+export function shortProblem(m: MarginContext): string | null {
+  const i = m.instrument;
+  if (m.accountType !== "margin")
+    return "Cash accounts can't sell short — switch this account to margin in Portfolio.";
+  if (i.asset_class === "crypto") return "US brokers don't allow short selling crypto.";
+  if (!i.shortable) return `${i.symbol} isn't available to borrow, so it can't be shorted.`;
+  if (!i.marginable) return `${i.symbol} isn't marginable, so it can't be shorted.`;
+  if (m.leverage === "cash")
+    return `Short selling needs at least ${Number(m.cfg.margin_min_equity).toLocaleString()} of equity.`;
+  return null;
+}
+
+/** Margin a position needs under the account's current leverage (mirrors the server). */
+export function marginRequirement(qty: number, price: number, m: MarginContext): number {
+  const i = m.instrument;
+  const c = m.cfg;
+  const value = Math.abs(qty * price * Number(i.multiplier));
+  const house = Number(i.maint_margin_pct ?? 0);
+  const marginable = i.marginable && i.asset_class !== "crypto";
+  let maint: number;
+  if (qty >= 0) maint = marginable ? (value * Math.max(Number(c.margin_maint_long_pct), house)) / 100 : value;
+  else if (price < 5) maint = Math.max(value, 2.5 * Math.abs(qty));
+  else
+    maint = Math.max(
+      (value * Math.max(Number(c.margin_maint_short_pct), house)) / 100,
+      5 * Math.abs(qty),
+    );
+  if (m.leverage === "intraday") return maint;
+  if (m.leverage === "regt")
+    return qty >= 0 && !marginable
+      ? value
+      : Math.max((value * Number(c.margin_initial_pct)) / 100, maint);
+  return value;
+}
+
+/** Margin an opening order would claim (incl. the buy-side fee), or null without a price. */
+export function marginNeeded(t: TicketInput, m: MarginContext): number | null {
+  const est = estimate(t);
+  if (est.price === null || !isDecimal(t.qty)) return null;
+  const qty = Number(t.qty) * (t.side === "buy" ? 1 : -1);
+  return marginRequirement(qty, est.price, m) + (t.side === "buy" ? (est.fee ?? 0) : 0);
 }
 
 /** First problem that would make the server reject the order, or null. */
@@ -227,6 +337,22 @@ export function validateTicket(t: TicketInput, lim: Limits): string | null {
   }
   const guard = priceGuard(t);
   if (guard) return guard;
+  if (lim.position) {
+    const margin = lim.margin?.accountType === "margin";
+    const { effect, problem } = positionEffect(t.side, Number(t.qty), lim.position, margin);
+    if (problem) return problem;
+    if (effect === "close") return null; // reducing a position needs no buying power
+    if (t.side === "sell") {
+      const why = lim.margin ? shortProblem(lim.margin) : "Cash accounts can't sell short.";
+      if (why) return why;
+    }
+    if (lim.margin && lim.margin.leverage !== "cash") {
+      const need = marginNeeded(t, lim.margin);
+      if (need !== null && need > lim.margin.excess)
+        return `Not enough buying power: needs ~${need.toFixed(2)} of margin, ${Math.max(0, lim.margin.excess).toFixed(2)} available.`;
+      return null;
+    }
+  }
   if (t.side === "sell" && lim.available !== null && Number(t.qty) > Number(lim.available))
     return `You can sell at most ${lim.available} (cash accounts can't short).`;
   if (t.side === "buy" && lim.buyingPower !== null) {
@@ -329,12 +455,14 @@ export function validateExits(t: TicketInput, tick: string): string | null {
   return null;
 }
 
-/** Shares committed to working sell orders; an OCO pair covers the same shares once. */
-export function committedToSells(orders: Order[], instrumentId: string): number {
+/** Shares committed to working sell orders (or, with side "buy", to orders covering a
+ * short); an OCO pair covers the same shares once. */
+export function committedToSells(orders: Order[], instrumentId: string, side: Side = "sell"): number {
   let total = 0;
   const groups = new Map<string, number>();
   for (const o of orders) {
-    if (o.instrument_id !== instrumentId || o.side !== "sell") continue;
+    if (o.instrument_id !== instrumentId || o.side !== side) continue;
+    if (side === "buy" && o.position_effect !== "close") continue;
     if (o.status !== "new" && o.status !== "partially_filled") continue; // held legs don't count yet
     const remaining = Number(o.qty) - Number(o.filled_qty);
     if (o.oco_group) groups.set(o.oco_group, Math.max(groups.get(o.oco_group) ?? 0, remaining));

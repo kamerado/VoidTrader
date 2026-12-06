@@ -31,7 +31,31 @@ def _enum(e: type[StrEnum], name: str) -> Enum:
 
 
 class AccountType(StrEnum):
-    CASH = "cash"  # no borrowing, no shorting (margin accounts arrive in Phase 4)
+    CASH = "cash"  # no borrowing, no shorting: you can only spend the cash you have
+    MARGIN = "margin"  # can borrow against positions and sell short (Reg-T)
+
+
+class PositionEffect(StrEnum):
+    """Whether a trade opens/increases a position or reduces/closes it."""
+
+    OPEN = "open"
+    CLOSE = "close"
+    BOTH = "both"  # fills only: closed a position and opened the other way
+
+
+class MarginCallKind(StrEnum):
+    #: Equity fell below the maintenance requirement (prices moved against you).
+    MAINTENANCE = "maintenance"
+    #: Positions held overnight need more than Reg-T's 50% initial margin (bought with
+    #: intraday leverage and didn't reduce by the close).
+    REGT = "regt"
+
+
+class MarginCallStatus(StrEnum):
+    OPEN = "open"
+    MET = "met"
+    LIQUIDATED = "liquidated"  # positions were sold to cover it
+    CANCELED = "canceled"  # account reset
 
 
 class Side(StrEnum):
@@ -112,6 +136,7 @@ class LedgerAccount(StrEnum):
     SECURITIES = "securities"  # asset, at cost (cost basis of open lots)
     REALIZED_PNL = "realized_pnl"  # income (credit = profit)
     FEES = "fees"  # expense
+    FINANCING = "financing"  # expense: margin interest and stock borrow fees
     CAPITAL = "capital"  # deposits / resets (owner's equity)
 
 
@@ -147,7 +172,8 @@ class LedgerEntry(Base):
 
 
 class Position(Base):
-    """Current holding. Long-only in cash accounts. ``cost_basis`` = cost of open lots."""
+    """Current holding. ``qty`` is negative for a short. ``cost_basis`` = cost of the open
+    lots: what was paid for a long, minus the net proceeds received for a short."""
 
     __tablename__ = "positions"
 
@@ -165,7 +191,8 @@ class Position(Base):
 
 
 class PositionLot(Base):
-    """A tax lot: one buy fill's remaining quantity. Sells consume lots oldest-first (FIFO)."""
+    """A tax lot: one opening fill's remaining quantity (negative for shorts) and cost
+    (negative for shorts: the net proceeds). Closing trades consume lots oldest-first."""
 
     __tablename__ = "position_lots"
     __table_args__ = (Index("ix_lots_account_instrument", "account_id", "instrument_id"),)
@@ -216,8 +243,12 @@ class Order(TimestampMixin, Base):
     trail_amount: Mapped[Decimal | None] = mapped_column(DecimalType())
     trail_percent: Mapped[Decimal | None] = mapped_column(DecimalType())
     hwm: Mapped[Decimal | None] = mapped_column(DecimalType())
+    #: Opens/increases or reduces/closes a position (decided when placed).
+    position_effect: Mapped[PositionEffect | None] = mapped_column(
+        _enum(PositionEffect, "position_effect")
+    )
     reject_reason: Mapped[str | None] = mapped_column(String(200))
-    source: Mapped[str] = mapped_column(String(16), default="api")  # ui | api | bot
+    source: Mapped[str] = mapped_column(String(16), default="api")  # ui | api | bot | system
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
@@ -260,7 +291,12 @@ class Fill(Base):
     notional: Mapped[Decimal] = mapped_column(DecimalType())  # price * qty, rounded to cents
     commission: Mapped[Decimal] = mapped_column(DecimalType())
     liquidity: Mapped[Liquidity] = mapped_column(_enum(Liquidity, "liquidity"))
-    realized_pnl: Mapped[Decimal | None] = mapped_column(DecimalType())  # sells only
+    realized_pnl: Mapped[Decimal | None] = mapped_column(DecimalType())  # closing fills
+    position_effect: Mapped[PositionEffect] = mapped_column(
+        _enum(PositionEffect, "position_effect"), default=PositionEffect.OPEN
+    )
+    #: Closed (part of) a position opened the same trading day.
+    day_trade: Mapped[bool] = mapped_column(Boolean, default=False)
 
     order: Mapped[Order] = relationship(lazy="raise")
 
@@ -277,3 +313,22 @@ class EquitySnapshot(Base):
     equity: Mapped[Decimal] = mapped_column(DecimalType())
     cash: Mapped[Decimal] = mapped_column(DecimalType())
     capital: Mapped[Decimal] = mapped_column(DecimalType())  # net deposits at that time
+
+
+class MarginCall(Base):
+    """A demand to bring a margin account back above its requirement by ``due_at``,
+    by depositing cash or reducing positions; otherwise positions are sold for you."""
+
+    __tablename__ = "margin_calls"
+    __table_args__ = (Index("ix_margin_calls_account_status", "account_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    kind: Mapped[MarginCallKind] = mapped_column(_enum(MarginCallKind, "margin_call_kind"))
+    amount: Mapped[Decimal] = mapped_column(DecimalType())
+    issued_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    due_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    status: Mapped[MarginCallStatus] = mapped_column(
+        _enum(MarginCallStatus, "margin_call_status"), default=MarginCallStatus.OPEN
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

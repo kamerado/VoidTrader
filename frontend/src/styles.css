@@ -404,3 +404,17 @@ kbd {
 .exit-row .check { min-width: 96px; }
 .exit-row input[inputmode] { flex: 1; min-width: 0; font-family: var(--mono); }
 .seg-type button { font-size: 12px; padding: 6px 2px; }
+
+/* Phase 4c: margin & short selling */
+.alloc-bar.negative span { background: var(--down); }
+.tag.short-tag { margin-left: 6px; color: var(--down); }
+.tag.margin-tag { color: var(--accent); }
+.margin-call {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--down);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--down) 12%, transparent);
+  font-size: 13px;
+  line-height: 1.5;
+}

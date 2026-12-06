@@ -20,7 +20,8 @@ type BarListener = (bar: Bar, closed: boolean) => void;
 export type AccountMessage =
   | { type: "order"; order: Order }
   | { type: "fill"; fill: Fill }
-  | { type: "account"; account_id: string };
+  | { type: "account"; account_id: string }
+  | { type: "margin"; account_id: string; kind: "call" | "met" | "liquidation"; message: string };
 type AccountListener = (msg: AccountMessage) => void;
 
 const barKey = (id: string, tf: Timeframe) => `${id}|${tf}`;
@@ -212,7 +213,8 @@ export class StreamClient {
       }
       case "order":
       case "fill":
-      case "account": {
+      case "account":
+      case "margin": {
         const m = msg as AccountMessage;
         const accountId =
           m.type === "order" ? m.order.account_id : m.type === "fill" ? m.fill.account_id : m.account_id;

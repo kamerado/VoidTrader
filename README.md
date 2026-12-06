@@ -13,8 +13,9 @@ No real money is ever involved.
 live charts with indicators, and a full paper-trading workflow: order ticket with exact cost/fee estimates,
 orders drawn on the chart (drag to modify), positions with live P&L, order history and fills, toasts,
 portfolio page with a P&L curve, and multiple paper accounts.
-Phase 4a (market hours, extended hours, size-limited fills, regulatory fees) and 4b (trailing stops,
-bracket / OCO / OTO orders) are done; next is 4c (margin accounts and short selling).
+Phase 4a (market hours, extended hours, size-limited fills, regulatory fees), 4b (trailing stops,
+bracket / OCO / OTO orders) and 4c (margin accounts, short selling, margin calls) are done; next is 4d
+(stock splits and dividends).
 See the [roadmap](docs/05-roadmap.md).
 
 ## Getting started
@@ -80,9 +81,16 @@ and the account panel (bottom: positions, orders, history, fills).
 - **Advanced orders**: *Trail* (a stop that follows the price by an amount or %), and **Exits** on a buy —
   take-profit and/or stop-loss that activate when the entry fills and cancel each other (bracket / OTO).
   On a sell limit you can add a stop-loss to make an OCO pair protecting a position you hold.
+- **Margin & short selling**: create a *margin* account (or switch one in Portfolio) to borrow against your
+  positions — about 4x during the day, 2x for what you hold overnight — and to **sell short** (sell shares you
+  don't own, buy them back later; you profit if the price falls). Shortable / easy-to-borrow flags are real
+  (from Alpaca). If equity drops below the maintenance requirement you get a **margin call** with a deadline;
+  ignore it (or fall far enough) and positions are sold for you. Margin interest and borrow fees are charged
+  daily. Crypto can't be bought on margin or shorted, as at US brokers.
 - **Alt+click** the chart to use that price in the ticket. **Drag** an order line on the chart to move the order.
 - **B** / **S** switch the ticket between buy and sell; **/** jumps to symbol search.
-- **Portfolio** shows your P&L curve and allocation, and manages paper accounts (create, deposit, reset, delete).
+- **Portfolio** shows your P&L curve and allocation, and manages paper accounts (create cash or margin, switch
+  type, deposit, reset, delete).
 - Everything is also available through the REST API (<http://localhost:8000/api/v1/docs>).
 
 ### How live data flows
@@ -133,6 +141,7 @@ Docker stack on Linux as a smoke test.
 |---|---|
 | `uv run voidtrader seed --source live` | Refresh instruments from Nasdaq Trader + Coinbase (marks delisted ones inactive) |
 | `uv run voidtrader seed --source fixture` | Load the small offline instrument list |
+| `uv run voidtrader assets` | Refresh stock shortable / easy-to-borrow / marginable flags from Alpaca (runs on every API start) |
 | `uv run voidtrader marketdata` | Run the live market-data worker outside Docker |
 | `uv run alembic revision --autogenerate -m "..."` | Create a DB migration after changing models |
 

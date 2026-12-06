@@ -16,13 +16,17 @@ from voidtrader.broker.ledger import Leg, balances, cash_round, post
 from voidtrader.broker.models import (
     PENDING_STATUSES,
     Account,
+    AccountType,
     LedgerAccount,
+    MarginCall,
+    MarginCallStatus,
     Order,
     OrderStatus,
     Position,
     PositionLot,
 )
-from voidtrader.broker.oms import reserved_cash
+from voidtrader.broker.risk import Assessment, PositionValue, assess
+from voidtrader.broker.risk import mark_price as mark_price
 
 MAX_BALANCE = Decimal(1_000_000_000)
 
@@ -33,6 +37,7 @@ async def create_account(
     starting_balance: Decimal,
     now: datetime,
     currency: str = "USD",
+    type_: AccountType = AccountType.CASH,
 ) -> Account:
     if not 0 < starting_balance <= MAX_BALANCE:
         raise ValueError("starting balance must be between 0 and 1,000,000,000")
@@ -41,6 +46,7 @@ async def create_account(
         name=name.strip()[:64] or "Paper",
         base_currency=currency,
         starting_balance=starting_balance,
+        type=type_,
         settings={},
     )
     session.add(acct)
@@ -108,6 +114,8 @@ async def reset_account(session: AsyncSession, account_id: str, now: datetime) -
     )
     for o in open_orders:
         close_order(session, o, OrderStatus.CANCELED, now, "account reset")
+    for call in await open_margin_calls(session, acct.id):
+        call.status, call.resolved_at = MarginCallStatus.CANCELED, now
     await session.execute(delete(PositionLot).where(PositionLot.account_id == acct.id))
     await session.execute(delete(Position).where(Position.account_id == acct.id))
     # Move every ledger to its fresh-account balance. Balances always sum to zero, so the
@@ -126,15 +134,37 @@ async def reset_account(session: AsyncSession, account_id: str, now: datetime) -
     return list(open_orders)
 
 
+async def open_margin_calls(session: AsyncSession, account_id: str) -> list[MarginCall]:
+    stmt = select(MarginCall).where(
+        MarginCall.account_id == account_id, MarginCall.status == MarginCallStatus.OPEN
+    )
+    return list((await session.execute(stmt.order_by(MarginCall.issued_at))).scalars().all())
+
+
+async def set_account_type(session: AsyncSession, account_id: str, type_: AccountType) -> None:
+    """Upgrade to margin, or go back to cash once nothing is borrowed or short."""
+    acct = await lock_account(session, account_id)
+    if acct.type is type_:
+        await session.commit()
+        return
+    if type_ is AccountType.CASH:
+        cash = (await balances(session, acct.id)).get(
+            (LedgerAccount.CASH, acct.base_currency), Decimal(0)
+        )
+        held = (
+            await session.execute(select(Position.qty).where(Position.account_id == acct.id))
+        ).scalars()
+        if any(q < 0 for q in held):  # compared in Python: SQLite stores decimals as text
+            raise ValueError("cover your short positions before switching to a cash account")
+        if cash < 0:
+            raise ValueError("repay the margin loan (negative cash) before switching to cash")
+        if await open_margin_calls(session, acct.id):
+            raise ValueError("meet the open margin call before switching to a cash account")
+    acct.type = type_
+    await session.commit()
+
+
 # --------------------------------------------------------------------------- valuation
-
-
-@dataclass(slots=True)
-class PositionValue:
-    position: Position
-    price: Decimal | None  # mark price
-    market_value: Decimal | None
-    unrealized_pnl: Decimal | None
 
 
 @dataclass(slots=True)
@@ -149,15 +179,8 @@ class AccountValue:
     realized_pnl: Decimal
     unrealized_pnl: Decimal
     total_pnl: Decimal
+    risk: Assessment
     positions: list[PositionValue] = field(default_factory=list)
-
-
-def mark_price(quote: QuoteView | None) -> Decimal | None:
-    """Longs are marked at the BID: what you could actually sell for right now. Falls back
-    to the last trade when there is no bid (e.g. market closed)."""
-    if quote is None:
-        return None
-    return quote.bid if quote.bid is not None else quote.last
 
 
 async def value_account(
@@ -165,40 +188,20 @@ async def value_account(
 ) -> AccountValue:
     ccy = account.base_currency
     bal = await balances(session, account.id)
-    cash = bal.get((LedgerAccount.CASH, ccy), Decimal(0))
     capital = -bal.get((LedgerAccount.CAPITAL, ccy), Decimal(0))
     realized = -bal.get((LedgerAccount.REALIZED_PNL, ccy), Decimal(0))
-    reserved = await reserved_cash(session, account, cfg)
-    positions = (
-        (await session.execute(select(Position).where(Position.account_id == account.id)))
-        .scalars()
-        .all()
-    )
-    values: list[PositionValue] = []
-    pos_value = unrealized = Decimal(0)
-    for p in positions:
-        price = mark_price(quotes.get(p.instrument_id))
-        if price is None:
-            # No quote yet: value at cost so equity isn't misleadingly low.
-            values.append(PositionValue(p, None, None, None))
-            pos_value += p.cost_basis
-            continue
-        mv = cash_round(price * p.qty * p.instrument.multiplier, ccy)
-        upnl = mv - p.cost_basis
-        values.append(PositionValue(p, price, mv, upnl))
-        pos_value += mv
-        unrealized += upnl
-    equity = cash + pos_value
+    a = await assess(session, account, quotes, cfg)
     return AccountValue(
         account=account,
-        cash=cash,
-        reserved=cash_round(reserved, ccy),
-        buying_power=cash_round(max(Decimal(0), cash - reserved), ccy),
-        positions_value=pos_value,
-        equity=equity,
+        cash=a.cash,
+        reserved=a.reserved,
+        buying_power=a.buying_power,
+        positions_value=a.positions_value,
+        equity=a.equity,
         capital=capital,
         realized_pnl=realized,
-        unrealized_pnl=unrealized,
-        total_pnl=equity - capital,
-        positions=values,
+        unrealized_pnl=a.unrealized_pnl,
+        total_pnl=a.equity - capital,
+        risk=a,
+        positions=a.positions,
     )

@@ -16,7 +16,8 @@ const inst = (id: string, symbol: string, name: string, asset_class: Instrument[
   ({
     id, symbol, name, asset_class, exchange_code: asset_class === "crypto" ? "COINBASE" : "XNAS",
     currency: "USD", base_currency: null, tick_size: "0.01", lot_size: "1", min_qty: "1",
-    multiplier: "1", shortable: true, marginable: true, status: "active",
+    multiplier: "1", shortable: true, marginable: true, easy_to_borrow: true,
+    maint_margin_pct: null, status: "active",
   }) satisfies Instrument;
 
 const BTC = {
@@ -30,12 +31,24 @@ const ACCOUNT: Account = {
   id: "acct", name: "Paper", type: "cash", base_currency: "USD", starting_balance: "100000",
   cash: "100000", reserved: "0", buying_power: "100000", positions_value: "0", equity: "100000",
   capital: "100000", realized_pnl: "0", unrealized_pnl: "0", total_pnl: "0", day_pnl: "0",
+  leverage: "cash", overnight_buying_power: "100000", non_marginable_buying_power: "100000",
+  long_market_value: "0", short_market_value: "0", initial_margin: "0", maintenance_margin: "0",
+  excess_liquidity: "100000", margin_loan: "0", day_trades: 0, margin_calls: [],
 };
 const CONFIG: BrokerConfig = {
   crypto_taker_bps: "60", crypto_maker_bps: "40", equity_per_share: "0",
   equity_min_commission: "0", max_quote_age: 60, max_spread_pct: "5", market_buffer_pct: "2",
   sec_fee_per_million: "0", taf_per_share: "0.000166", taf_max: "8.30", fill_model: "size_limited",
   collar_pct: "10",
+  margin_initial_pct: "50",
+  margin_maint_long_pct: "25",
+  margin_maint_short_pct: "30",
+  margin_min_equity: "2000",
+  day_trading_rules: "intraday",
+  pdt_min_equity: "25000",
+  margin_rate: "7",
+  borrow_rate_etb: "0.3",
+  borrow_rate_htb: "15",
 };
 const ORDER: Order = {
   id: "o1", client_order_id: "c1", account_id: "acct", instrument_id: "btc", symbol: "BTC-USD",
@@ -43,6 +56,7 @@ const ORDER: Order = {
   stop_price: null, avg_fill_price: null, status: "new", triggered: false, extended_hours: false,
   order_class: "simple", parent_id: null, oco_group: null, trail_amount: null, trail_percent: null,
   hwm: null,
+  position_effect: null,
   reject_reason: null,
   source: "ui", created_at: null, updated_at: null, expires_at: null, closed_at: null,
 };

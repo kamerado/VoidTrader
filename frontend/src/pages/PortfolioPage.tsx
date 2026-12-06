@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { ApiError, broker, type Account } from "../api";
+import { ApiError, broker, type Account, type AccountType } from "../api";
 import { accountKeys, useAccount } from "../account";
-import { liveSummary, money, useLivePositions } from "../components/AccountPanel";
+import { MarginCallBanner, liveSummary, money, useLivePositions } from "../components/AccountPanel";
 import { EquityChart } from "../components/EquityChart";
 import { ASSET_CLASS_LABEL } from "../format";
 import { useToast } from "../toast";
@@ -40,6 +40,10 @@ function AccountRow({ a, active, only }: { a: Account; active: boolean; only: bo
     () => broker.reset(a.id),
     () => `${a.name} reset`,
   );
+  const switchType = useAccountMutation(
+    (type: AccountType) => broker.setAccountType(a.id, type),
+    (type) => `${a.name} is now a ${type} account`,
+  );
   const remove = useAccountMutation(
     () => broker.deleteAccount(a.id),
     () => `${a.name} deleted`,
@@ -59,6 +63,18 @@ function AccountRow({ a, active, only }: { a: Account; active: boolean; only: bo
     <tr className={active ? "active" : ""}>
       <td>
         {a.name} {active && <span className="badge">ACTIVE</span>}
+      </td>
+      <td>
+        <span
+          className={`tag ${a.type === "margin" ? "margin-tag" : ""}`}
+          title={
+            a.type === "margin"
+              ? "Margin: can borrow against positions and sell short"
+              : "Cash: spend only the cash you have, no shorting"
+          }
+        >
+          {a.type}
+        </span>
       </td>
       <td className="num">{money(Number(a.equity))}</td>
       <td className={`num ${total > 0 ? "up" : total < 0 ? "down" : ""}`}>{money(total, true)}</td>
@@ -118,6 +134,18 @@ function AccountRow({ a, active, only }: { a: Account; active: boolean; only: bo
             <button className="btn-ghost small-btn" onClick={() => setMode("cash")}>
               Deposit / withdraw
             </button>
+            <button
+              className="btn-ghost small-btn"
+              disabled={switchType.isPending}
+              title={
+                a.type === "cash"
+                  ? "Borrow against your positions (up to 4x intraday, 2x overnight) and sell short"
+                  : "Possible once nothing is borrowed or short"
+              }
+              onClick={() => switchType.mutate(a.type === "cash" ? "margin" : "cash")}
+            >
+              {a.type === "cash" ? "Switch to margin" : "Switch to cash"}
+            </button>
             <button className="btn-ghost small-btn" onClick={() => setMode("reset")}>
               Reset
             </button>
@@ -140,8 +168,9 @@ function NewAccount() {
   const { select } = useAccount();
   const [name, setName] = useState("");
   const [balance, setBalance] = useState("100000");
+  const [type, setType] = useState<AccountType>("cash");
   const create = useAccountMutation(
-    () => broker.createAccount(name.trim() || "Paper", balance).then((a) => select(a.id)),
+    () => broker.createAccount(name.trim() || "Paper", balance, type).then((a) => select(a.id)),
     () => "Account created",
   );
   return (
@@ -164,6 +193,15 @@ function NewAccount() {
         inputMode="decimal"
         aria-label="Starting balance"
       />
+      <select
+        value={type}
+        onChange={(e) => setType(e.target.value as AccountType)}
+        aria-label="Account type"
+        title="Cash: spend only your cash. Margin: borrow against positions and sell short."
+      >
+        <option value="cash">Cash account</option>
+        <option value="margin">Margin account</option>
+      </select>
       <button className="btn-primary small-btn" type="submit" disabled={create.isPending}>
         Create account
       </button>
@@ -187,17 +225,26 @@ export function PortfolioPage() {
     ["Today", money(s.day, true), s.day],
     ["Unrealized", money(s.unrealized, true), s.unrealized],
     ["Realized", money(Number(account.realized_pnl), true), Number(account.realized_pnl)],
-    ["Cash", money(s.cash), null],
+    [s.cash < 0 ? "Margin loan" : "Cash", money(Math.abs(s.cash)), null],
     ["Buying power", money(Number(account.buying_power)), null],
   ];
+  if (account.type === "margin")
+    cards.push(
+      ["Maintenance margin", money(Number(account.maintenance_margin)), null],
+      [
+        "Excess liquidity",
+        money(s.equity - Number(account.maintenance_margin)),
+        s.equity - Number(account.maintenance_margin) < 0 ? -1 : null,
+      ],
+    );
   const slices = [
     ...live.map((p) => ({
       label: p.position.instrument.symbol,
-      kind: ASSET_CLASS_LABEL[p.position.instrument.asset_class],
+      kind: ASSET_CLASS_LABEL[p.position.instrument.asset_class] + (p.value < 0 ? " · short" : ""),
       value: p.value,
     })),
-    { label: "Cash", kind: "Cash", value: s.cash },
-  ].sort((a, b) => b.value - a.value);
+    { label: s.cash < 0 ? "Margin loan" : "Cash", kind: "Cash", value: s.cash },
+  ].sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
 
   return (
     <section className="page portfolio">
@@ -205,9 +252,10 @@ export function PortfolioPage() {
         <h1>Portfolio · {account.name}</h1>
         <p className="muted">
           Started with {money(Number(account.starting_balance))} {account.base_currency}. Live
-          values use the current bid.
+          values use the current bid (ask for shorts).
         </p>
       </div>
+      <MarginCallBanner account={account} />
       <div className="cards">
         {cards.map(([label, value, n]) => (
           <div key={label} className="panel card">
@@ -224,7 +272,8 @@ export function PortfolioPage() {
           </header>
           <ul>
             {slices.map((sl) => {
-              const pct = s.equity > 0 ? (sl.value / s.equity) * 100 : 0;
+              // Shorts and a margin loan are liabilities: shown as a share of equity, in red.
+              const pct = s.equity > 0 ? (Math.abs(sl.value) / s.equity) * 100 : 0;
               return (
                 <li key={sl.label}>
                   <div className="alloc-label">
@@ -235,8 +284,8 @@ export function PortfolioPage() {
                       {money(sl.value)} · {pct.toFixed(1)}%
                     </span>
                   </div>
-                  <div className="alloc-bar">
-                    <span style={{ width: `${Math.max(0.5, pct)}%` }} />
+                  <div className={`alloc-bar ${sl.value < 0 ? "negative" : ""}`}>
+                    <span style={{ width: `${Math.min(100, Math.max(0.5, pct))}%` }} />
                   </div>
                 </li>
               );
@@ -253,6 +302,7 @@ export function PortfolioPage() {
             <thead>
               <tr>
                 <th>Name</th>
+                <th>Type</th>
                 <th className="num">Equity</th>
                 <th className="num">Total P&L</th>
                 <th className="num">Cash</th>

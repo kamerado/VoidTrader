@@ -67,6 +67,11 @@ class Instrument(TimestampMixin, Base):
     multiplier: Mapped[Decimal] = mapped_column(DecimalType(), default=Decimal(1))
     shortable: Mapped[bool] = mapped_column(Boolean, default=False)
     marginable: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: Shortable without special arrangements (cheap to borrow). Hard-to-borrow stocks
+    #: cost much more to short.
+    easy_to_borrow: Mapped[bool] = mapped_column(Boolean, default=True)
+    #: Broker's maintenance margin for this stock, in % (None: the standard rate).
+    maint_margin_pct: Mapped[Decimal | None] = mapped_column(DecimalType())
     status: Mapped[InstrumentStatus] = mapped_column(
         _enum(InstrumentStatus, "instrument_status"), default=InstrumentStatus.ACTIVE
     )

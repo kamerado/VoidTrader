@@ -30,7 +30,15 @@
 | **Buying power** | How much you can buy right now given cash + margin |
 | **Maintenance margin** | Minimum equity % you must keep. Below it you get a **margin call** |
 | **Reg T** | US rule: initial margin 50% (2:1 leverage) for stocks |
-| **PDT** | Pattern Day Trader rule (US) for frequent day traders on margin |
+| **PDT** | Pattern Day Trader rule (US): $25k minimum for frequent day traders on margin. Replaced in June 2026 by FINRA's intraday margin standard (brokers may keep it until Oct 2027) |
+| **Intraday margin** | Positions held during the day must be covered by maintenance margin (~4:1); what's held at the close must meet Reg T |
+| **Margin call** | Demand to deposit cash or reduce positions by a deadline because equity fell below the requirement |
+| **Liquidation** | The broker selling (or buying back) your positions to cover a margin call |
+| **Short sale** | Selling borrowed shares, hoping to buy them back cheaper. Losses are unlimited if the price rises |
+| **Buy to cover** | Buying back shares to close a short position |
+| **Easy / hard to borrow (ETB/HTB)** | How available shares are to borrow for shorting; HTB stocks charge much higher **borrow fees** |
+| **Margin interest** | Interest charged daily on borrowed cash (a negative cash balance) |
+| **Day trade** | Opening and closing the same position on the same trading day |
 | **Settlement (T+1)** | Cash and shares formally exchange one business day after the trade |
 | **Clearing house** | Central counterparty guaranteeing trades (DTCC, OCC, CME Clearing) |
 | **PFOF** | Payment For Order Flow: wholesalers pay brokers to execute their retail orders |

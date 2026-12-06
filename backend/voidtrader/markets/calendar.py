@@ -165,6 +165,24 @@ def next_trading_day(d: date, include: bool = False) -> TradingDay:
     raise RuntimeError(f"no trading day within 30 days of {d}")  # pragma: no cover
 
 
+def previous_trading_day(d: date) -> TradingDay:
+    """The last trading day strictly before ``d``."""
+    day = d - timedelta(days=1)
+    for _ in range(30):
+        if (td := trading_day(day)) is not None:
+            return td
+        day -= timedelta(days=1)
+    raise RuntimeError(f"no trading day within 30 days before {d}")  # pragma: no cover
+
+
+def add_trading_days(d: date, n: int) -> TradingDay:
+    """The ``n``-th trading day after ``d`` (n >= 1)."""
+    td = next_trading_day(d)
+    for _ in range(n - 1):
+        td = next_trading_day(td.date)
+    return td
+
+
 @dataclass(frozen=True, slots=True)
 class SessionInfo:
     state: SessionState

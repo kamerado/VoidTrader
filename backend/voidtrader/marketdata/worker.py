@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from voidtrader.broker.config import BrokerConfig, QuoteView
 from voidtrader.broker.engine import SimExchange
 from voidtrader.broker.equity import held_instrument_ids, record_snapshots
+from voidtrader.broker.margin_desk import MarginDesk
 from voidtrader.core.clock import Clock, LiveClock
 from voidtrader.marketdata import keys
 from voidtrader.marketdata.bars import BarBuilder, BarUpdate
@@ -112,6 +113,7 @@ class MarketDataWorker:
         self._reconcile_now = asyncio.Event()
         #: The simulated exchange (fill engine), attached by ``attach_exchange``.
         self.exchange: SimExchange | None = None
+        self.margin_desk: MarginDesk | None = None
 
     def attach_exchange(self, cfg: BrokerConfig) -> SimExchange:
         """Run the fill engine in this process so it sees every tick."""
@@ -123,7 +125,22 @@ class MarketDataWorker:
             snapshot_for=lambda iid: t.snapshot if (t := self.tracked.get(iid)) else None,
             on_interest_changed=self._reconcile_now.set,
         )
+        self.margin_desk = MarginDesk(
+            self.sessionmaker,
+            self.redis,
+            cfg,
+            self.clock,
+            self.quote_for,
+            on_order_notice=self.exchange.on_order_notice,
+        )
         return self.exchange
+
+    def quote_for(self, iid: str) -> QuoteView | None:
+        t = self.tracked.get(iid)
+        if t is None:
+            return None
+        snap = t.snapshot
+        return QuoteView(snap.bid, snap.ask, snap.last, snap.quote_ts)
 
     # ------------------------------------------------------------------ event intake
 
@@ -265,16 +282,8 @@ class MarketDataWorker:
         """Record every account's value (for equity curves and today's P&L)."""
         if self.exchange is None:
             return
-
-        def quote_for(iid: str) -> QuoteView | None:
-            t = self.tracked.get(iid)
-            if t is None:
-                return None
-            snap = t.snapshot
-            return QuoteView(snap.bid, snap.ask, snap.last, snap.quote_ts)
-
         async with self.sessionmaker() as session:
-            await record_snapshots(session, quote_for, self.exchange.cfg, self.clock.now())
+            await record_snapshots(session, self.quote_for, self.exchange.cfg, self.clock.now())
 
     async def _every(self, interval: float, fn: Any, name: str) -> None:
         while True:
@@ -322,6 +331,9 @@ class MarketDataWorker:
                 if self.exchange is not None:
                     tg.create_task(self.exchange.run())
                     tg.create_task(self._every(60.0, self.snapshot_equity, "equity"))
+                if self.margin_desk is not None:
+                    tg.create_task(self._every(5.0, self.margin_desk.check, "margin"))
+                    tg.create_task(self._every(60.0, self.margin_desk.daily, "margin-daily"))
                 tg.create_task(self._control_loop())
                 tg.create_task(self._every(self.publish_interval, self.publish, "publish"))
                 tg.create_task(self._every(self.persist_interval, self.persist, "persist"))

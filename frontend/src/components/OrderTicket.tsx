@@ -13,6 +13,7 @@ import { formatDecimal } from "../format";
 import { useQuote } from "../hooks";
 import {
   committedToSells,
+  marginNeeded,
   estimate,
   isDecimal,
   orderClassFor,
@@ -97,8 +98,39 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
 
   const held = positions?.find((p) => p.instrument.id === instrument.id)?.qty ?? "0";
   const committed = committedToSells(openOrders ?? [], instrument.id);
-  const available = String(Math.max(0, Number(held) - committed));
-  const buyingPower = account ? Number(account.buying_power) : null;
+  const committedCovers = committedToSells(openOrders ?? [], instrument.id, "buy");
+  const short = Number(held) < 0;
+  // What can be sold (long) or bought back (short) without opening the other way.
+  const available = short
+    ? String(Math.max(0, -Number(held) - committedCovers))
+    : String(Math.max(0, Number(held) - committed));
+  const isMargin = account?.type === "margin";
+  const marginable = instrument.marginable && instrument.asset_class !== "crypto";
+  const buyingPower = account
+    ? Number(isMargin && !marginable ? account.non_marginable_buying_power : account.buying_power)
+    : null;
+  const marginCtx =
+    account && cfg
+      ? {
+          accountType: account.type,
+          leverage: account.leverage,
+          excess: Number(account.non_marginable_buying_power),
+          cfg,
+          instrument,
+        }
+      : undefined;
+  // Sell with nothing to sell = a short sale; buy while short = a cover.
+  const closing = side === "sell" ? Number(held) > 0 : short;
+  const actionLabel =
+    side === "sell"
+      ? closing
+        ? "Sell"
+        : isMargin
+          ? "Sell short"
+          : "Sell"
+      : closing
+        ? "Buy to cover"
+        : "Buy";
 
   // "$" mode converts a cash amount into a lot-rounded quantity at the expected price.
   const refPrice =
@@ -117,7 +149,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
   // Exits: a buy (market/limit) can carry a take-profit and/or stop-loss (bracket/OTO);
   // a sell limit can carry a stop-loss (OCO) to protect a position you hold.
   const exitsAllowed = side === "buy" && (type === "market" || type === "limit");
-  const ocoAllowed = side === "sell" && type === "limit";
+  const ocoAllowed = side === "sell" && type === "limit" && Number(held) > 0;
   // Extended hours: stocks only, limit orders with DAY/GTC.
   const extendedAllowed = isStock && type === "limit" && (tif === "day" || tif === "gtc");
   const input = {
@@ -145,8 +177,14 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         lot: instrument.lot_size,
         minQty: instrument.min_qty,
         tick: instrument.tick_size,
-        available: side === "sell" ? available : null,
+        available: side === "sell" && !isMargin ? available : null,
         buyingPower,
+        position: {
+          held: Number(held),
+          committedSells: committed,
+          committedCovers,
+        },
+        margin: marginCtx,
       })
     : "No paper account selected.";
   const tifOptions: TimeInForce[] =
@@ -256,7 +294,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
             aria-label={mode === "qty" ? "Quantity" : "Amount"}
             onChange={(e) => setAmount(e.target.value.replace(",", "."))}
           />
-          {side === "sell" && mode === "qty" && Number(available) > 0 && (
+          {closing && mode === "qty" && Number(available) > 0 && (
             <button type="button" className="chip-btn" onClick={() => setAmount(available)}>
               Max
             </button>
@@ -265,9 +303,15 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         <small className="muted">
           {mode === "usd"
             ? `≈ ${qty ? formatDecimal(qty) : "0"} ${instrument.base_currency ?? "shares"}`
-            : side === "sell"
-              ? `Available: ${formatDecimal(available)}`
-              : `Lot size ${instrument.lot_size}`}
+            : closing
+              ? `${short ? "Short" : "Available"}: ${formatDecimal(available)}`
+              : side === "sell" && isMargin
+                ? instrument.shortable && marginable
+                  ? `Short sale · ${instrument.easy_to_borrow ? "easy" : "hard"} to borrow (${instrument.easy_to_borrow ? cfg?.borrow_rate_etb : cfg?.borrow_rate_htb}%/yr fee)`
+                  : "Not shortable"
+                : side === "sell"
+                  ? "Available: 0"
+                  : `Lot size ${instrument.lot_size}`}
         </small>
       </label>
 
@@ -422,6 +466,12 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
         </dd>
         <dt>{side === "buy" ? "Est. cost" : "Est. proceeds"}</dt>
         <dd className="strong">{money(est.total)}</dd>
+        {isMargin && !closing && marginCtx && account?.leverage !== "cash" && (
+          <>
+            <dt title="Equity this position ties up under your current leverage">Margin req.</dt>
+            <dd>{money(marginNeeded(input, marginCtx))}</dd>
+          </>
+        )}
         <dt>Buying power</dt>
         <dd>{money(buyingPower)}</dd>
       </dl>
@@ -440,7 +490,7 @@ export function OrderTicket({ instrument }: { instrument: Instrument }) {
       >
         {place.isPending
           ? "Sending…"
-          : `${side === "buy" ? "Buy" : "Sell"} ${qty ? formatDecimal(qty) : ""} ${instrument.symbol}`}
+          : `${actionLabel} ${qty ? formatDecimal(qty) : ""} ${instrument.symbol}`}
       </button>
       <p className="muted small ticket-hint">
         Alt+click the chart to set a price · <kbd>B</kbd>/<kbd>S</kbd> switch side

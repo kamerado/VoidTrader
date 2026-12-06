@@ -41,6 +41,8 @@ class InstrumentOut(BaseModel):
     multiplier: DecimalStr
     shortable: bool
     marginable: bool
+    easy_to_borrow: bool
+    maint_margin_pct: DecimalStr | None
     status: InstrumentStatus
 
 

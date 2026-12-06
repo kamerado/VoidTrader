@@ -14,7 +14,7 @@ const BTC: Instrument = {
   id: "btc", symbol: "BTC-USD", name: "Bitcoin / US Dollar", asset_class: "crypto",
   exchange_code: "COINBASE", currency: "USD", base_currency: "BTC", tick_size: "0.01",
   lot_size: "0.00000001", min_qty: "0.00000001", multiplier: "1", shortable: false,
-  marginable: false, status: "active",
+  marginable: false, easy_to_borrow: true, maint_margin_pct: null, status: "active",
 };
 
 beforeEach(() => {

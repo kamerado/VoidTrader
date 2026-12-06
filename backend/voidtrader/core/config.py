@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     alpaca_feed: Literal["iex", "sip"] = "iex"
     alpaca_stream_url: str = "wss://stream.data.alpaca.markets/v2"
     alpaca_data_url: str = "https://data.alpaca.markets"
+    #: Trading API (paper), used read-only for asset flags (shortable, marginable, ...).
+    alpaca_trading_url: str = "https://paper-api.alpaca.markets"
 
     # Simulated broker
     broker_starting_balance: Decimal = Decimal(100_000)
@@ -61,6 +63,30 @@ class Settings(BaseSettings):
     broker_fill_model: Literal["size_limited", "full"] = "size_limited"
     #: Fat-finger guard: refuse limit orders priced more than this % through the market.
     broker_collar_pct: Decimal = Decimal(10)
+    # Margin accounts (Reg-T / FINRA Rule 4210). Percentages of position value.
+    broker_margin_initial_pct: Decimal = Decimal(50)  # Reg-T: buy $2 of stock per $1
+    broker_margin_maint_long_pct: Decimal = Decimal(25)
+    broker_margin_maint_short_pct: Decimal = Decimal(30)
+    #: FINRA minimum equity to borrow at all; below it a margin account acts like cash.
+    broker_margin_min_equity: Decimal = Decimal(2000)
+    #: Day-trading rules. "intraday": FINRA's 2026 intraday margin standard (intraday
+    #: positions only need maintenance margin, ~4x); "pdt": the old pattern-day-trader rule
+    #: (4x only with $25,000+, else at most 3 day trades in 5 days), which brokers may keep
+    #: until 2027-10-20; "none": Reg-T 2x only.
+    broker_day_trading_rules: Literal["intraday", "pdt", "none"] = "intraday"
+    broker_pdt_min_equity: Decimal = Decimal(25_000)
+    #: Annual rates, in percent. Interest accrues daily on borrowed cash (rate / 360).
+    broker_margin_rate: Decimal = Decimal(7)
+    #: Stock borrow fees for short positions: easy- and hard-to-borrow (real HTB rates vary
+    #: per stock and day, from a few % to over 100%).
+    broker_borrow_rate_etb: Decimal = Decimal("0.3")
+    broker_borrow_rate_htb: Decimal = Decimal(15)
+    #: Business days to meet a margin call before positions are sold for you.
+    broker_maint_call_days: int = 2
+    broker_regt_call_days: int = 3
+    #: Sold out immediately (no grace period) if equity drops below this % of the
+    #: maintenance requirement.
+    broker_liquidation_pct: Decimal = Decimal(75)
     #: Unscheduled US market closures, e.g. a national day of mourning: "2025-01-09,2026-..."
     market_extra_closures: str = ""
 

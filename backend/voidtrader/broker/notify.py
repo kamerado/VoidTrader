@@ -52,6 +52,7 @@ def order_dict(o: Order) -> dict[str, Any]:
         "trail_amount": _s(o.trail_amount),
         "trail_percent": _s(o.trail_percent),
         "hwm": _s(o.hwm),
+        "position_effect": o.position_effect.value if o.position_effect else None,
         "reject_reason": o.reject_reason,
         "source": o.source,
         "created_at": _t(o.created_at),
@@ -76,6 +77,8 @@ def fill_dict(f: Fill, symbol: str) -> dict[str, Any]:
         "commission": _s(f.commission),
         "liquidity": f.liquidity.value,
         "realized_pnl": _s(f.realized_pnl),
+        "position_effect": f.position_effect.value,
+        "day_trade": f.day_trade,
     }
 
 
@@ -97,6 +100,19 @@ async def publish_account_changed(redis: Redis | None, account_id: str) -> None:
     if redis is not None:
         await redis.publish(
             account_channel(account_id), json.dumps({"type": "account", "account_id": account_id})
+        )
+
+
+async def publish_margin_event(
+    redis: Redis | None, account_id: str, kind: str, message: str
+) -> None:
+    """Margin call issued / met, positions liquidated: clients show it and refetch."""
+    if redis is not None:
+        await redis.publish(
+            account_channel(account_id),
+            json.dumps(
+                {"type": "margin", "account_id": account_id, "kind": kind, "message": message}
+            ),
         )
 
 

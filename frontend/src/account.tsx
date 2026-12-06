@@ -42,14 +42,20 @@ const TYPE_LABEL: Record<Order["type"], string> = {
   trailing_stop: "trailing stop",
 };
 
+/** "Buy", "Sell", "Sell short" or "Buy to cover", from the side and position effect. */
+export function sideLabel(side: Order["side"], effect: Order["position_effect"] | undefined) {
+  if (side === "sell") return effect === "open" ? "Sell short" : "Sell";
+  return effect === "close" ? "Buy to cover" : "Buy";
+}
+
 /** One-line description of an order for notifications: "Buy 0.01 BTC-USD limit @ 58,000". */
 export function describeOrder(o: Order): string {
+  const side = sideLabel(o.side, o.position_effect);
   if (o.type === "trailing_stop") {
     const trail = o.trail_percent ? `${o.trail_percent}%` : formatDecimal(o.trail_amount);
-    return `${o.side === "buy" ? "Buy" : "Sell"} ${formatDecimal(o.qty)} ${o.symbol} trailing stop ${trail}`;
+    return `${side} ${formatDecimal(o.qty)} ${o.symbol} trailing stop ${trail}`;
   }
   const price = o.type === "stop" ? o.stop_price : o.limit_price;
-  const side = o.side === "buy" ? "Buy" : "Sell";
   return `${side} ${formatDecimal(o.qty)} ${o.symbol} ${TYPE_LABEL[o.type]}${price ? ` @ ${formatDecimal(price)}` : ""}`;
 }
 
@@ -98,13 +104,30 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     };
     return stream.subscribeAccount(accountId, (msg: AccountMessage) => {
       refresh();
-      if (msg.type === "fill") {
+      if (msg.type === "margin") {
+        const title =
+          msg.kind === "call"
+            ? "Margin call"
+            : msg.kind === "liquidation"
+              ? "Positions liquidated"
+              : "Margin call met";
+        notify(msg.kind === "met" ? "success" : "error", title, msg.message);
+      } else if (msg.type === "fill") {
         const f = msg.fill;
+        const verb =
+          f.side === "buy"
+            ? f.position_effect === "close" || f.position_effect === "both"
+              ? "Bought to cover"
+              : "Bought"
+            : f.position_effect === "open"
+              ? "Sold short"
+              : "Sold";
         notify(
           "success",
-          `${f.side === "buy" ? "Bought" : "Sold"} ${formatDecimal(f.qty)} ${f.symbol} @ ${formatDecimal(f.price)}`,
+          `${verb} ${formatDecimal(f.qty)} ${f.symbol} @ ${formatDecimal(f.price)}`,
           `Fee ${formatDecimal(f.commission)} (${f.liquidity})` +
-            (f.realized_pnl ? ` · Realized P&L ${formatDecimal(f.realized_pnl)}` : ""),
+            (f.realized_pnl ? ` · Realized P&L ${formatDecimal(f.realized_pnl)}` : "") +
+            (f.day_trade ? " · day trade" : ""),
         );
       } else if (msg.type === "order") {
         const o = msg.order;

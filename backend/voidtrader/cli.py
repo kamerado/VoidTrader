@@ -1,4 +1,4 @@
-"""Command line: ``voidtrader seed`` and ``voidtrader marketdata``."""
+"""Command line: ``voidtrader seed``, ``voidtrader assets`` and ``voidtrader marketdata``."""
 
 from __future__ import annotations
 
@@ -47,6 +47,26 @@ async def _seed(source: Source, if_empty: bool) -> int:
     return 0
 
 
+async def _assets() -> int:
+    from voidtrader.refdata.alpaca_assets import sync_alpaca_assets
+
+    settings = get_settings()
+    if not settings.alpaca_key_id:
+        print("no Alpaca keys: keeping default borrow/margin flags")
+        return 0
+    engine = make_engine(settings.database_url)
+    try:
+        async with make_sessionmaker(engine)() as session:
+            changed = await sync_alpaca_assets(session, settings)
+    except Exception as exc:  # network trouble shouldn't stop the container
+        print(f"  warning: asset flags not updated: {exc}", file=sys.stderr)
+        return 0
+    finally:
+        await engine.dispose()
+    print(f"asset flags (shortable / easy to borrow / marginable): {changed} updated")
+    return 0
+
+
 async def _marketdata() -> int:
     from redis.asyncio import Redis
 
@@ -84,10 +104,13 @@ def main(argv: list[str] | None = None) -> int:
     p_seed.add_argument("--if-empty", action="store_true", help="only seed an empty database")
 
     sub.add_parser("marketdata", help="run the market-data ingest worker")
+    sub.add_parser("assets", help="refresh stock borrow/margin flags from Alpaca")
 
     args = parser.parse_args(argv)
     if args.command == "seed":
         return asyncio.run(_seed(args.source, args.if_empty))
+    if args.command == "assets":
+        return asyncio.run(_assets())
     if args.command == "marketdata":
         try:
             return asyncio.run(_marketdata())

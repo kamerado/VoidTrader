@@ -102,10 +102,14 @@ The same AAPL share trades on all of them at once.
   not an exchange one.
 - **Settlement is T+1:** shares and cash formally swap one business day after the trade. This matters for
   cash accounts ("good faith violations") but much less for margin accounts.
-- **Margin (Reg T):** a margin account can borrow up to 2:1 overnight and 4:1 intraday for pattern day
-  traders. Brokers add **maintenance margin** (usually 25–30%+) and issue **margin calls**.
-- **Pattern Day Trader (PDT) rule:** historically a $25k minimum equity for 4+ day trades in 5 days.
-  FINRA has been reforming this rule. Make it a configurable rule set, not hard-coded.
+- **Margin (Reg T):** a margin account can borrow up to 2:1 for positions held overnight (50% initial
+  margin). Brokers add **maintenance margin** (FINRA minimum 25% of longs, 30% of shorts; many brokers
+  require 30–100% for volatile stocks) and issue **margin calls** — deposit or sell by a deadline, or the
+  broker sells for you (immediately if it gets bad enough). Borrowed cash costs **margin interest**.
+- **Intraday margin (2026):** the **Pattern Day Trader rule** ($25k minimum for 4+ day trades in 5 days)
+  was replaced on June 4, 2026 by FINRA's intraday margin standard: positions held during the day must be
+  covered by maintenance margin (roughly 4:1), with no day-trade count. Brokers may keep the old rule until
+  October 20, 2027, so VoidTrader makes the rule set configurable. A $2,000 minimum to borrow still applies.
 - **Short selling:** you borrow shares to sell. It needs a "locate", may have **borrow fees**, and some
   stocks are **hard-to-borrow**. You owe any dividends paid while you're short.
 - **Corporate actions:** **splits**, **dividends**, symbol changes, mergers and delistings. These change

@@ -25,15 +25,20 @@ from voidtrader.broker import accounts as acct_svc
 from voidtrader.broker import oms
 from voidtrader.broker.config import BrokerConfig, QuoteView
 from voidtrader.broker.equity import day_start_baseline, equity_history
+from voidtrader.broker.ledger import cash_round
+from voidtrader.broker.margin import day_trade_count
 from voidtrader.broker.models import (
     PENDING_STATUSES,
     Account,
+    AccountType,
     Fill,
     LedgerEntry,
+    MarginCall,
     Order,
     OrderClass,
     OrderEvent,
     OrderType,
+    Position,
     Side,
     TimeInForce,
 )
@@ -106,10 +111,22 @@ async def _account(session: SessionDep, account_id: str) -> Account:
 class AccountIn(BaseModel):
     name: str = Field(default="Paper", min_length=1, max_length=64)
     starting_balance: Decimal = Field(default=Decimal(100_000), gt=0, le=1_000_000_000)
+    type: AccountType = Field(
+        default=AccountType.CASH,
+        description="cash: spend only your cash; margin: borrow against positions, sell short",
+    )
 
 
 class AmountIn(BaseModel):
     amount: Decimal = Field(description="Positive to deposit, negative to withdraw")
+
+
+class MarginCallOut(BaseModel):
+    id: str
+    kind: str = Field(description="maintenance | regt")
+    amount: DecimalStr = Field(description="Deposit (or equity increase) needed")
+    issued_at: datetime
+    due_at: datetime = Field(description="Positions are sold for you after this")
 
 
 class AccountOut(BaseModel):
@@ -130,10 +147,24 @@ class AccountOut(BaseModel):
     day_pnl: DecimalStr | None = Field(
         description="P&L since midnight New York time, excluding deposits (None: no history yet)"
     )
+    leverage: str = Field(description="cash | regt (2x) | intraday (~4x, maintenance only)")
+    overnight_buying_power: DecimalStr = Field(
+        description="Buying power for positions held past the close (Reg-T)"
+    )
+    non_marginable_buying_power: DecimalStr = Field(description="For crypto / non-marginable")
+    long_market_value: DecimalStr
+    short_market_value: DecimalStr = Field(description="Positive number")
+    initial_margin: DecimalStr = Field(description="Reg-T requirement of current positions")
+    maintenance_margin: DecimalStr = Field(description="Equity must stay above this")
+    excess_liquidity: DecimalStr = Field(description="Equity - maintenance margin")
+    margin_loan: DecimalStr = Field(description="Borrowed cash (negative cash balance)")
+    day_trades: int = Field(description="Day trades in the last 5 trading days")
+    margin_calls: list[MarginCallOut]
 
 
 class AccountRenameIn(BaseModel):
-    name: str = Field(min_length=1, max_length=64)
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    type: AccountType | None = None
 
 
 class EquityPointOut(BaseModel):
@@ -155,14 +186,28 @@ class BrokerConfigOut(BaseModel):
     taf_max: DecimalStr
     fill_model: str
     collar_pct: DecimalStr
+    margin_initial_pct: DecimalStr
+    margin_maint_long_pct: DecimalStr
+    margin_maint_short_pct: DecimalStr
+    margin_min_equity: DecimalStr
+    day_trading_rules: str
+    pdt_min_equity: DecimalStr
+    margin_rate: DecimalStr
+    borrow_rate_etb: DecimalStr
+    borrow_rate_htb: DecimalStr
 
 
 class PositionOut(BaseModel):
     instrument: InstrumentOut
-    qty: DecimalStr
-    avg_price: DecimalStr = Field(description="Cost basis per unit, incl. buy commissions")
-    cost_basis: DecimalStr
-    mark_price: DecimalStr | None = Field(description="Bid (what you could sell for now)")
+    side: Literal["long", "short"]
+    qty: DecimalStr = Field(description="Negative for shorts")
+    avg_price: DecimalStr = Field(
+        description="Per unit: cost incl. commissions (long), net proceeds (short)"
+    )
+    cost_basis: DecimalStr = Field(description="Negative for shorts (minus the proceeds)")
+    mark_price: DecimalStr | None = Field(
+        description="Bid for longs, ask for shorts (what closing would get / cost now)"
+    )
     market_value: DecimalStr | None
     unrealized_pnl: DecimalStr | None
     unrealized_pnl_pct: DecimalStr | None
@@ -238,6 +283,7 @@ class OrderOut(BaseModel):
     trail_amount: str | None
     trail_percent: str | None
     hwm: str | None
+    position_effect: str | None
     reject_reason: str | None
     source: str
     created_at: str | None
@@ -260,6 +306,8 @@ class FillOut(BaseModel):
     commission: str
     liquidity: str
     realized_pnl: str | None
+    position_effect: str
+    day_trade: bool
 
 
 class OrderEventOut(BaseModel):
@@ -287,9 +335,36 @@ class ActivityOut(BaseModel):
     fill_id: str | None
 
 
-def _account_out(v: acct_svc.AccountValue, day_pnl: Decimal | None = None) -> AccountOut:
+def _account_out(
+    v: acct_svc.AccountValue,
+    day_pnl: Decimal | None = None,
+    day_trades: int = 0,
+    calls: list[MarginCall] | None = None,
+) -> AccountOut:
     a = v.account
+    r = v.risk
+    ccy = a.base_currency
+
+    def c(x: Decimal) -> Decimal:
+        return cash_round(x, ccy)
+
     return AccountOut(
+        leverage=r.mode.value,
+        overnight_buying_power=r.overnight_buying_power,
+        non_marginable_buying_power=r.non_marginable_buying_power,
+        long_market_value=c(r.exposure.long_value),
+        short_market_value=c(r.exposure.short_value),
+        initial_margin=c(r.exposure.initial),
+        maintenance_margin=c(r.exposure.maintenance),
+        excess_liquidity=c(r.equity - r.exposure.maintenance),
+        margin_loan=c(max(Decimal(0), -r.cash)),
+        day_trades=day_trades,
+        margin_calls=[
+            MarginCallOut(
+                id=m.id, kind=m.kind.value, amount=m.amount, issued_at=m.issued_at, due_at=m.due_at
+            )
+            for m in calls or []
+        ],
         day_pnl=day_pnl,
         id=a.id,
         name=a.name,
@@ -309,24 +384,32 @@ def _account_out(v: acct_svc.AccountValue, day_pnl: Decimal | None = None) -> Ac
 
 
 async def _valued(request: Request, session: SessionDep, acct: Account) -> acct_svc.AccountValue:
-    from voidtrader.broker.models import Position
-
-    ids = list(
-        (
-            await session.execute(
-                select(Position.instrument_id).where(Position.account_id == acct.id)
-            )
-        ).scalars()
-    )
-    quotes = await get_quotes(request.app.state.redis, ids)
+    quotes = await _position_quotes(request, session, acct.id)
     return await acct_svc.value_account(session, acct, quotes, _cfg(request))
 
 
 async def _summary(request: Request, session: SessionDep, acct: Account) -> AccountOut:
     v = await _valued(request, session, acct)
-    base = await day_start_baseline(session, acct, _clock(request).now())
+    now = _clock(request).now()
+    base = await day_start_baseline(session, acct, now)
     day = None if base is None else (v.equity - v.capital) - (base[0] - base[1])
-    return _account_out(v, day)
+    trades = await day_trade_count(session, acct.id, now)
+    calls = await acct_svc.open_margin_calls(session, acct.id)
+    return _account_out(v, day, trades, calls)
+
+
+async def _position_quotes(
+    request: Request, session: SessionDep, account_id: str
+) -> dict[str, QuoteView]:
+    """Quotes for everything the account holds (margin checks value the whole account)."""
+    ids = list(
+        (
+            await session.execute(
+                select(Position.instrument_id).where(Position.account_id == account_id)
+            )
+        ).scalars()
+    )
+    return await get_quotes(request.app.state.redis, ids)
 
 
 # --------------------------------------------------------------------------- accounts
@@ -340,7 +423,7 @@ async def list_accounts(request: Request, session: SessionDep) -> list[AccountOu
 @router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED)
 async def create_account(body: AccountIn, request: Request, session: SessionDep) -> AccountOut:
     acct = await acct_svc.create_account(
-        session, body.name, body.starting_balance, _clock(request).now()
+        session, body.name, body.starting_balance, _clock(request).now(), type_=body.type
     )
     return await _summary(request, session, acct)
 
@@ -354,10 +437,18 @@ async def get_account(account_id: str, request: Request, session: SessionDep) ->
 async def rename_account(
     account_id: str, body: AccountRenameIn, request: Request, session: SessionDep
 ) -> AccountOut:
+    """Rename the account and/or switch it between cash and margin."""
     acct = await _account(session, account_id)
-    acct.name = body.name.strip()
-    await session.commit()
-    return await _summary(request, session, acct)
+    if body.name is not None:
+        acct.name = body.name.strip()
+        await session.commit()
+    if body.type is not None:
+        try:
+            await acct_svc.set_account_type(session, account_id, body.type)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        await publish_account_changed(request.app.state.redis, account_id)
+    return await _summary(request, session, await _account(session, account_id))
 
 
 @router.delete("/accounts/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -418,6 +509,15 @@ async def broker_config(request: Request) -> BrokerConfigOut:
         taf_max=cfg.fees.taf_max,
         fill_model=cfg.fill_model,
         collar_pct=cfg.collar_pct,
+        margin_initial_pct=cfg.margin.initial_pct,
+        margin_maint_long_pct=cfg.margin.maint_long_pct,
+        margin_maint_short_pct=cfg.margin.maint_short_pct,
+        margin_min_equity=cfg.margin.min_equity,
+        day_trading_rules=cfg.margin.day_trading,
+        pdt_min_equity=cfg.margin.pdt_min_equity,
+        margin_rate=cfg.margin.margin_rate,
+        borrow_rate_etb=cfg.margin.borrow_rate_etb,
+        borrow_rate_htb=cfg.margin.borrow_rate_htb,
     )
 
 
@@ -455,13 +555,14 @@ async def positions(account_id: str, request: Request, session: SessionDep) -> l
     for pv in v.positions:
         p = pv.position
         pct = (
-            (pv.unrealized_pnl / p.cost_basis * 100).quantize(Decimal("0.01"))
+            (pv.unrealized_pnl / abs(p.cost_basis) * 100).quantize(Decimal("0.01"))
             if (pv.unrealized_pnl is not None and p.cost_basis)
             else None
         )
         out.append(
             PositionOut(
                 instrument=InstrumentOut.model_validate(p.instrument),
+                side="short" if p.qty < 0 else "long",
                 qty=p.qty,
                 avg_price=(p.cost_basis / p.qty).quantize(Decimal("1e-8")),
                 cost_basis=p.cost_basis,
@@ -572,7 +673,12 @@ async def place_order(
     )
     try:
         order, created = await oms.place_order(
-            session, req, quote, _clock(request).now(), _cfg(request)
+            session,
+            req,
+            quote,
+            _clock(request).now(),
+            _cfg(request),
+            await _position_quotes(request, session, body.account_id),
         )
     except oms.NotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
@@ -686,6 +792,7 @@ async def replace_order(
             body.qty,
             body.limit_price,
             body.stop_price,
+            await _position_quotes(request, session, account_id),
         )
     except oms.OrderNotOpen as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc

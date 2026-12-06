@@ -17,7 +17,7 @@ then **forex**, then **options/futures**.
 
 **Known follow-ups:** search ranking uses heuristics until Phase 1 brings volume data to rank by popularity. The
 UI signs in with the API key stored in the browser, which is fine for single-user self-hosting; real
-session auth arrives with multi-user (Phase 9). `shortable`/`marginable` flags are defaults until a broker feed (Alpaca assets) supplies real ones.
+session auth arrives with multi-user (Phase 9). `shortable`/`marginable` flags are defaults until a broker feed (Alpaca assets) supplies real ones (done in 4c).
 
 ## Phase 1: Real market data ✅ (done 2026-11-30)
 - Market-data adapter interface + normalised `Quote / Trade / Reference / Bar` events
@@ -114,12 +114,33 @@ ticket (Phase 4 order types); keyboard-driven order entry beyond B/S.
 *Deferred:* MOC/LOC (needs official closing-auction prices); fractional / notional stock orders (needs each stock's
 fractionable flag from a broker feed).
 
-### 4c: Margin & short selling — next
-Reg-T margin account (2x/4x), maintenance margin, margin calls & liquidation, margin interest; short selling with
-shortable/HTB flags, borrow fees and dividend liability; configurable PDT rule set.
+### 4c: Margin & short selling ✅ (done 2026-12-05)
+- **Margin accounts** (create one, or switch a cash account in Portfolio). Reg-T: positions held overnight need 50%
+  (2x). Maintenance: 25% of longs / 30% of shorts (FINRA 4210, incl. $5 / $2.50-per-share minimums for cheap shorts),
+  or the broker's per-stock rate. Below $2,000 equity a margin account can't borrow. Crypto is never marginable
+- **Day-trading rules** (`VT_BROKER_DAY_TRADING_RULES`): `intraday` (default) — FINRA's 2026 intraday margin standard,
+  which replaced the pattern-day-trader rule on 2026-06-04: intraday positions only need maintenance margin (~4x);
+  `pdt` — the old rule (4x only with $25,000+, otherwise a 4th day trade in 5 trading days is refused), which brokers
+  may keep until 2027-10-20; `none` — Reg-T 2x only. Day trades are flagged on fills and counted either way
+- **Short selling**: signed positions and FIFO lots (a short lot's cost is minus its net proceeds); proceeds credited
+  to cash; shorts marked at the ask. One order can't flip long↔short (Alpaca's rule); crypto and non-borrowable stocks
+  are refused. **Real flags** (shortable, easy-to-borrow, marginable, per-stock maintenance %) come from Alpaca's assets
+  API on every API start (`voidtrader assets`)
+- **Margin desk** (in the worker): maintenance call when equity < requirement (due in 2 trading days); immediate
+  liquidation below 75% of it; Reg-T call at the close for intraday leverage still held (3 trading days); liquidation
+  cancels working orders and closes the positions that free the most margin (+10%) with market orders
+- **Financing** charged daily: margin interest on borrowed cash (7%/yr, /360) and borrow fees on shorts
+  (0.3%/yr easy-to-borrow, 15%/yr hard-to-borrow) — all configurable
+- UI: account type (create / switch), margin stats (leverage, maintenance, excess, day trades), margin-call banner and
+  toasts, "Sell short" / "Buy to cover" labels, margin requirement in the ticket, short tags, SHORT/COVER chart lines
 
-### 4d: Corporate actions
-Splits, cash dividends, symbol changes, delistings applied to positions, orders and history (daily job).
+*Simplified:* intraday leverage uses live equity (brokers use the previous close); no locates or Rule 201 short-sale
+restriction; real HTB borrow rates vary daily per stock (we use one rate); dividends owed while short move to 4d
+with dividends.
+
+### 4d: Corporate actions — next
+Splits, cash dividends (including what shorts owe), symbol changes, delistings applied to positions, orders and
+history (daily job).
 
 **Done when:** a margin account behaves the way IBKR/Schwab paper accounts do on the cases we document
 in tests (short, margin call, split, dividend, DAY order expiry at close).

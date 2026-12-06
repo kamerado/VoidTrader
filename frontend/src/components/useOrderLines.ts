@@ -35,8 +35,12 @@ const label = (o: Order, field: OrderLine["field"]) => {
       ? "SL"
       : "TP"
     : o.side === "buy"
-      ? "BUY"
-      : "SELL";
+      ? o.position_effect === "close"
+        ? "COVER"
+        : "BUY"
+      : o.position_effect === "open"
+        ? "SHORT"
+        : "SELL";
   const qty = formatDecimal(String(Number(o.qty) - Number(o.filled_qty)));
   return `${what} ${kind} ${qty}${o.status === "held" ? " (held)" : ""}`;
 };
@@ -90,7 +94,10 @@ export function useOrderLines(
           lineWidth: 1,
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
-          title: `AVG ${formatDecimal(pos.qty)}`,
+          title:
+            Number(pos.qty) < 0
+              ? `SHORT AVG ${formatDecimal(pos.qty.replace("-", ""))}`
+              : `AVG ${formatDecimal(pos.qty)}`,
         }),
       );
     }

@@ -23,6 +23,15 @@ const CFG: BrokerConfig = {
   taf_max: "8.30",
   fill_model: "size_limited",
   collar_pct: "10",
+  margin_initial_pct: "50",
+  margin_maint_long_pct: "25",
+  margin_maint_short_pct: "30",
+  margin_min_equity: "2000",
+  day_trading_rules: "intraday",
+  pdt_min_equity: "25000",
+  margin_rate: "7",
+  borrow_rate_etb: "0.3",
+  borrow_rate_htb: "15",
 };
 const q: Snapshot = {
   type: "quote",

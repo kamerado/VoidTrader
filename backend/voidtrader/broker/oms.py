@@ -16,12 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from voidtrader.broker.config import BrokerConfig, QuoteView
 from voidtrader.broker.execution import close_order, lock_account, record_event
 from voidtrader.broker.groups import apply_group_rules
-from voidtrader.broker.ledger import cash_balance
+from voidtrader.broker.margin import Leverage, can_short, day_trade_count, opened_today, requirement
 from voidtrader.broker.matching import MarketState, trail_update
 from voidtrader.broker.models import (
-    OPEN_STATUSES,
     PENDING_STATUSES,
     Account,
+    AccountType,
     ExecType,
     Liquidity,
     Order,
@@ -29,9 +29,11 @@ from voidtrader.broker.models import (
     OrderStatus,
     OrderType,
     Position,
+    PositionEffect,
     Side,
     TimeInForce,
 )
+from voidtrader.broker.risk import assess, reserved_qty
 from voidtrader.broker.sessions import day_order_expiry, session_state, uses_calendar
 from voidtrader.core.ids import new_id
 from voidtrader.core.money import is_multiple_of
@@ -75,6 +77,8 @@ class OrderRequest:
     take_profit: Decimal | None = None  # limit price of the take-profit leg
     stop_loss: Decimal | None = None  # stop price of the stop-loss leg
     stop_loss_limit: Decimal | None = None  # optional: makes the stop-loss a stop-limit
+    #: Forced sale by the margin desk: skips buying-power and price checks.
+    liquidation: bool = False
 
 
 # --------------------------------------------------------------------------- validation
@@ -149,75 +153,6 @@ def reserve_price(
     return None if ref is None else ref * buffer
 
 
-async def reserved_cash(
-    session: AsyncSession, account: Account, cfg: BrokerConfig, exclude_order_id: str | None = None
-) -> Decimal:
-    """Cash held back for working buy orders (incl. estimated taker fees)."""
-    rows = (
-        (
-            await session.execute(
-                select(Order).where(
-                    Order.account_id == account.id,
-                    Order.side == Side.BUY,
-                    Order.status.in_(OPEN_STATUSES),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    total = Decimal(0)
-    groups: dict[str, Decimal] = {}  # OCO members share one reservation (only one can fill)
-    for o in rows:
-        if o.id == exclude_order_id:
-            continue
-        price = _stored_reserve(o)
-        if price is None:
-            continue
-        cost = (
-            price * o.remaining_qty * (1 + cfg.fees.rate(o.instrument.asset_class, Liquidity.TAKER))
-        )
-        if o.oco_group:
-            groups[o.oco_group] = max(groups.get(o.oco_group, Decimal(0)), cost)
-        else:
-            total += cost
-    return total + sum(groups.values(), Decimal(0))
-
-
-def _stored_reserve(o: Order) -> Decimal | None:
-    return o.reserve_price if o.reserve_price is not None else o.limit_price
-
-
-async def reserved_qty(
-    session: AsyncSession, account_id: str, instrument_id: str, exclude_order_id: str | None = None
-) -> Decimal:
-    """Quantity already committed to working sell orders."""
-    rows = (
-        (
-            await session.execute(
-                select(Order).where(
-                    Order.account_id == account_id,
-                    Order.side == Side.SELL,
-                    Order.instrument_id == instrument_id,
-                    Order.status.in_(OPEN_STATUSES),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    total = Decimal(0)
-    groups: dict[str, Decimal] = {}  # OCO exits share the same shares: count them once
-    for o in rows:
-        if o.id == exclude_order_id:
-            continue
-        if o.oco_group:
-            groups[o.oco_group] = max(groups.get(o.oco_group, Decimal(0)), o.remaining_qty)
-        else:
-            total += o.remaining_qty
-    return total + sum(groups.values(), Decimal(0))
-
-
 def price_guard(
     side: Side,
     type_: OrderType,
@@ -270,45 +205,173 @@ async def _risk_check(
     now: datetime,
     cfg: BrokerConfig,
     exclude_order_id: str | None = None,
-) -> tuple[str | None, Decimal | None]:
-    """Returns (reject reason or None, reserve price)."""
+    quotes: dict[str, QuoteView] | None = None,
+    liquidation: bool = False,
+) -> tuple[str | None, Decimal | None, PositionEffect]:
+    """Returns (reject reason or None, reserve price, position effect)."""
     # Stock market orders placed outside regular hours wait for the open (like real
     # brokers); the stale/wide quote checks then happen at fill time instead.
     queued = type_ is OrderType.MARKET and session_state(inst.asset_class, now) is not (
         SessionState.REGULAR
     )
-    if type_ is OrderType.MARKET and not queued:
+    if type_ is OrderType.MARKET and not queued and not liquidation:
         if quote is None:
-            return f"no live market data for {inst.symbol}", None
+            return f"no live market data for {inst.symbol}", None, PositionEffect.OPEN
         if problem := quote.problem_for_market_order(now, cfg):
-            return problem, None
-    if reason := price_guard(side, type_, limit, stop, quote, cfg):
-        return reason, None
-    price = reserve_price(side, type_, limit, stop, quote, cfg)
-    if queued and price is None and quote is not None and quote.last is not None:
-        price = quote.last * (1 + cfg.market_buffer_pct / 100)
-    if side is Side.BUY:
-        if price is None:
-            return f"no price available for {inst.symbol} to check buying power", None
-        notional = price * qty
-        cost = notional * (1 + cfg.fees.rate(inst.asset_class, Liquidity.TAKER))
-        cash = await cash_balance(session, account.id, account.base_currency)
-        available = cash - await reserved_cash(session, account, cfg, exclude_order_id)
-        if cost > available:
-            return (
-                f"insufficient buying power: needs ~{cost:.2f} {account.base_currency}, "
-                f"available {available:.2f}"
-            ), price
-    else:
-        pos = await session.get(Position, (account.id, inst.id))
-        held = pos.qty if pos else Decimal(0)
+            return problem, None, PositionEffect.OPEN
+
+    # Does it reduce the current position or open/increase one?
+    pos = await session.get(Position, (account.id, inst.id))
+    held = pos.qty if pos else Decimal(0)
+    margin = account.type is AccountType.MARGIN
+    if side is Side.SELL and held > 0:
         free = held - await reserved_qty(session, account.id, inst.id, exclude_order_id)
         if qty > free:
+            if margin and free == held:
+                return (
+                    (
+                        f"you hold {held} {inst.symbol}: sell {held} to close the position first, "
+                        "then sell short in a separate order"
+                    ),
+                    None,
+                    PositionEffect.CLOSE,
+                )
+            why = "" if margin else " (cash accounts cannot sell short)"
             return (
-                f"insufficient position: {free} {inst.symbol} available to sell "
-                "(cash accounts cannot sell short)"
-            ), None
-    return None, price
+                f"insufficient position: {free} {inst.symbol} available to sell{why}",
+                None,
+                PositionEffect.CLOSE,
+            )
+        effect = PositionEffect.CLOSE
+    elif side is Side.BUY and held < 0:
+        short = -held
+        free = short - await reserved_qty(
+            session, account.id, inst.id, exclude_order_id, side=Side.BUY
+        )
+        if qty > free:
+            if free == short:
+                return (
+                    (
+                        f"you are short {short} {inst.symbol}: buy {short} to cover first, "
+                        "then buy more in a separate order"
+                    ),
+                    None,
+                    PositionEffect.CLOSE,
+                )
+            return (
+                f"only {free} {inst.symbol} left to cover (the rest has cover orders working)",
+                None,
+                PositionEffect.CLOSE,
+            )
+        effect = PositionEffect.CLOSE
+    else:
+        effect = PositionEffect.OPEN
+
+    if liquidation:
+        return None, None, effect
+    if reason := price_guard(side, type_, limit, stop, quote, cfg):
+        return reason, None, effect
+
+    if effect is PositionEffect.CLOSE:
+        reason = await _day_trade_check(session, account, inst, side, quotes, quote, now, cfg)
+        return reason, None, effect
+
+    # Opening: needs buying power (and, for a short sale, a margin account and a borrow).
+    if side is Side.SELL:
+        if not margin:
+            return (
+                (
+                    f"insufficient position: 0 {inst.symbol} available to sell (cash accounts "
+                    "cannot sell short — use a margin account)"
+                ),
+                None,
+                effect,
+            )
+        if no_short := can_short(inst):
+            return no_short, None, effect
+        price = limit or stop or (quote.bid or quote.last if quote else None)
+    else:
+        price = reserve_price(side, type_, limit, stop, quote, cfg)
+    if queued and price is None and quote is not None and quote.last is not None:
+        price = quote.last * (1 + cfg.market_buffer_pct / 100)
+    if price is None:
+        return f"no price available for {inst.symbol} to check buying power", None, effect
+    all_quotes = dict(quotes or {})
+    if quote is not None:
+        all_quotes[inst.id] = quote
+    a = await assess(session, account, all_quotes, cfg, exclude_order_id)
+    ccy = account.base_currency
+    fee_rate = cfg.fees.rate(inst.asset_class, Liquidity.TAKER)
+    notional = price * qty * inst.multiplier
+    if a.mode is Leverage.CASH:
+        if side is Side.SELL:
+            return (
+                (
+                    f"short selling needs at least {cfg.margin.min_equity:.0f} {ccy} of equity "
+                    f"(you have {a.equity:.2f})"
+                ),
+                None,
+                effect,
+            )
+        cost = notional * (1 + fee_rate)
+        if cost > a.excess:
+            return (
+                (f"insufficient buying power: needs ~{cost:.2f} {ccy}, available {a.excess:.2f}"),
+                price,
+                effect,
+            )
+        return None, price, effect
+    signed = qty if side is Side.BUY else -qty
+    need = requirement(inst, signed, price, cfg.margin, a.mode) + notional * fee_rate
+    if need > a.excess:
+        return (
+            (
+                f"insufficient buying power: this {notional:.2f} {ccy} position needs "
+                f"~{need:.2f} {ccy} of margin, available {max(a.excess, Decimal(0)):.2f}"
+            ),
+            price,
+            effect,
+        )
+    return None, price, effect
+
+
+async def _day_trade_check(
+    session: AsyncSession,
+    account: Account,
+    inst: Instrument,
+    side: Side,
+    quotes: dict[str, QuoteView] | None,
+    quote: QuoteView | None,
+    now: datetime,
+    cfg: BrokerConfig,
+) -> str | None:
+    """The pre-2026 pattern-day-trader rule (when enabled): a margin account under $25,000
+    may make at most 3 day trades in 5 trading days. Like most brokers, the 4th is refused
+    rather than letting the account get flagged."""
+    rules = cfg.margin
+    if (
+        rules.day_trading != "pdt"
+        or account.type is not AccountType.MARGIN
+        or not uses_calendar(inst.asset_class)
+    ):
+        return None
+    opening_side = Side.SELL if side is Side.BUY else Side.BUY
+    if not await opened_today(session, account.id, inst.id, opening_side, now):
+        return None
+    count = await day_trade_count(session, account.id, now)
+    if count < rules.pdt_max_day_trades:
+        return None
+    all_quotes = dict(quotes or {})
+    if quote is not None:
+        all_quotes[inst.id] = quote
+    a = await assess(session, account, all_quotes, cfg)
+    if a.equity >= rules.pdt_min_equity:
+        return None
+    return (
+        f"this would be day trade #{count + 1} in 5 trading days; with under "
+        f"{rules.pdt_min_equity:,.0f} {account.base_currency} equity the pattern day trader "
+        "rule allows 3 — hold the position overnight or add funds"
+    )
 
 
 # --------------------------------------------------------------------------- operations
@@ -320,6 +383,7 @@ async def place_order(
     quote: QuoteView | None,
     now: datetime,
     cfg: BrokerConfig,
+    quotes: dict[str, QuoteView] | None = None,
 ) -> tuple[Order, bool]:
     """Create an order. Returns (order, created). ``created`` is False when an order with
     the same ``client_order_id`` already exists (safe retries). Raises OrderRejected."""
@@ -408,7 +472,7 @@ async def place_order(
     ):
         order.hwm, order.stop_price = start
     if reason is None:
-        reason, order.reserve_price = await _risk_check(
+        reason, order.reserve_price, order.position_effect = await _risk_check(
             session,
             account,
             inst,
@@ -420,7 +484,15 @@ async def place_order(
             quote,
             now,
             cfg,
+            quotes=quotes,
+            liquidation=req.liquidation,
         )
+    if (
+        reason is None
+        and req.order_class is OrderClass.OCO
+        and order.position_effect is PositionEffect.OPEN
+    ):
+        reason = "an OCO is two exits for a position you hold; this order would open one"
     session.add(order)
     if reason is not None:
         order.status = OrderStatus.REJECTED
@@ -540,6 +612,7 @@ def _make_legs(parent: Order, req: OrderRequest, now: datetime) -> list[Order]:
             order_class=parent.order_class,
             parent_id=None if oco else parent.id,
             oco_group=group,
+            position_effect=PositionEffect.CLOSE,
             expires_at=None if held else parent.expires_at,
         )
         return o
@@ -591,6 +664,7 @@ async def replace_order(
     qty: Decimal | None = None,
     limit_price: Decimal | None = None,
     stop_price: Decimal | None = None,
+    quotes: dict[str, QuoteView] | None = None,
 ) -> Order:
     """Modify a working order's quantity and/or prices (FIX cancel/replace)."""
     account = await lock_account(session, account_id)
@@ -627,7 +701,7 @@ async def replace_order(
         record_event(session, order, ExecType.REPLACED, now)
         await session.commit()
         return order
-    reason, reserve = await _risk_check(
+    reason, reserve, _effect = await _risk_check(
         session,
         account,
         order.instrument,
@@ -640,6 +714,7 @@ async def replace_order(
         now,
         cfg,
         exclude_order_id=order.id,
+        quotes=quotes,
     )
     if reason:
         raise ValueError(reason)

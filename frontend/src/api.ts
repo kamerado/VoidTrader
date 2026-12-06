@@ -17,6 +17,8 @@ export interface Instrument {
   multiplier: string;
   shortable: boolean;
   marginable: boolean;
+  easy_to_borrow: boolean;
+  maint_margin_pct: string | null;
   status: "active" | "inactive";
 }
 
@@ -207,10 +209,21 @@ export type OrderStatus =
   "new" | "held" | "partially_filled" | "filled" | "canceled" | "expired" | "rejected";
 export const OPEN_STATUSES: OrderStatus[] = ["new", "partially_filled"];
 
+export type AccountType = "cash" | "margin";
+export type Leverage = "cash" | "regt" | "intraday";
+
+export interface MarginCall {
+  id: string;
+  kind: "maintenance" | "regt";
+  amount: string;
+  issued_at: string;
+  due_at: string;
+}
+
 export interface Account {
   id: string;
   name: string;
-  type: string;
+  type: AccountType;
   base_currency: string;
   starting_balance: string;
   cash: string;
@@ -223,10 +236,23 @@ export interface Account {
   unrealized_pnl: string;
   total_pnl: string;
   day_pnl: string | null;
+  leverage: Leverage;
+  overnight_buying_power: string;
+  non_marginable_buying_power: string;
+  long_market_value: string;
+  short_market_value: string;
+  initial_margin: string;
+  maintenance_margin: string;
+  excess_liquidity: string;
+  margin_loan: string;
+  day_trades: number;
+  margin_calls: MarginCall[];
 }
 
 export interface Position {
   instrument: Instrument;
+  side: "long" | "short";
+  /** Negative for shorts. */
   qty: string;
   avg_price: string;
   cost_basis: string;
@@ -260,6 +286,7 @@ export interface Order {
   trail_amount: string | null;
   trail_percent: string | null;
   hwm: string | null;
+  position_effect: "open" | "close" | null;
   reject_reason: string | null;
   source: string;
   created_at: string | null;
@@ -282,6 +309,8 @@ export interface Fill {
   commission: string;
   liquidity: "maker" | "taker";
   realized_pnl: string | null;
+  position_effect: "open" | "close" | "both";
+  day_trade: boolean;
 }
 
 export interface ActivityEntry {
@@ -315,6 +344,15 @@ export interface BrokerConfig {
   taf_max: string;
   fill_model: "size_limited" | "full";
   collar_pct: string;
+  margin_initial_pct: string;
+  margin_maint_long_pct: string;
+  margin_maint_short_pct: string;
+  margin_min_equity: string;
+  day_trading_rules: "intraday" | "pdt" | "none";
+  pdt_min_equity: string;
+  margin_rate: string;
+  borrow_rate_etb: string;
+  borrow_rate_htb: string;
 }
 
 export type SessionState = "regular" | "pre" | "post" | "closed";
@@ -358,10 +396,12 @@ export const broker = {
   config: (signal?: AbortSignal) => apiFetch<BrokerConfig>("/broker/config", { signal }),
   accounts: (signal?: AbortSignal) => apiFetch<Account[]>("/accounts", { signal }),
   account: (id: string, signal?: AbortSignal) => apiFetch<Account>(`/accounts/${id}`, { signal }),
-  createAccount: (name: string, starting_balance: string) =>
-    apiFetch<Account>("/accounts", { method: "POST", body: { name, starting_balance } }),
+  createAccount: (name: string, starting_balance: string, type: AccountType = "cash") =>
+    apiFetch<Account>("/accounts", { method: "POST", body: { name, starting_balance, type } }),
   renameAccount: (id: string, name: string) =>
     apiFetch<Account>(`/accounts/${id}`, { method: "PATCH", body: { name } }),
+  setAccountType: (id: string, type: AccountType) =>
+    apiFetch<Account>(`/accounts/${id}`, { method: "PATCH", body: { type } }),
   deleteAccount: (id: string) => apiFetch<void>(`/accounts/${id}`, { method: "DELETE" }),
   deposit: (id: string, amount: string) =>
     apiFetch<Account>(`/accounts/${id}/deposit`, { method: "POST", body: { amount } }),
