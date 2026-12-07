@@ -22,7 +22,10 @@ from voidtrader import __version__
 from voidtrader.core.clock import Clock
 from voidtrader.core.money import to_decimal
 from voidtrader.marketdata.feed import EventHandler, Feed, FeedError, StatusHandler
-from voidtrader.marketdata.sources.base import MarketDataSource, SourceUnavailable, decimal_json
+from voidtrader.marketdata.sources.base import (
+    MarketDataSource,
+    get_json,
+)
 from voidtrader.marketdata.types import (
     Bar,
     MarketEvent,
@@ -148,12 +151,7 @@ class CoinbaseSource(MarketDataSource):
 
     async def _get(self, path: str, params: dict[str, str | int] | None = None) -> Any:
         async with self._rate:
-            try:
-                resp = await self._client.get(self.rest_url + path, params=params)
-                resp.raise_for_status()
-            except httpx.HTTPError as exc:
-                raise SourceUnavailable(f"coinbase {path}: {exc}") from exc
-            return decimal_json(resp)
+            return await get_json(self._client, self.rest_url + path, params, f"coinbase {path}")
 
     async def fetch_bars(
         self, symbol: str, tf: Timeframe, start: datetime, end: datetime

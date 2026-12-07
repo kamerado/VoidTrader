@@ -9,7 +9,7 @@ from pydantic import SecretStr
 
 from voidtrader.core.config import Settings
 from voidtrader.marketdata.feed import FatalFeedError, FeedError
-from voidtrader.marketdata.sources import build_registry
+from voidtrader.marketdata.sources import SourceUnavailable, build_registry
 from voidtrader.marketdata.sources.alpaca import (
     AlpacaSource,
     parse_snapshots,
@@ -251,3 +251,34 @@ def test_alpaca_zero_price_means_no_quote_on_that_side():
     )
     (quote,) = parse_stream_message(raw)
     assert quote.bid == D("331.62") and quote.ask is None and quote.ask_size is None
+
+
+async def test_rate_limited_requests_are_retried(monkeypatch):
+    from voidtrader.marketdata.sources import base
+
+    monkeypatch.setattr(base, "RETRY_BASE", 0.0)
+    answers = [429, 429, 200]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        code = answers.pop(0)
+        return httpx.Response(code, text="[]" if code == 200 else "slow down")
+
+    src = CoinbaseSource(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    assert await src.fetch_bars("BTC-USD", Timeframe.D1, start, start + timedelta(days=2)) == []
+    assert answers == []  # two refusals, then the answer
+    # Still refused after every retry: a clear error, not a hang.
+    monkeypatch.setattr(base, "RETRIES", 1)
+    answers[:] = [429, 429]
+    with pytest.raises(SourceUnavailable, match="429"):
+        await src.fetch_bars("BTC-USD", Timeframe.D1, start, start + timedelta(days=2))
+    await src.aclose()
+
+
+def test_retry_delay_honours_retry_after():
+    from voidtrader.marketdata.sources.base import retry_delay
+
+    assert retry_delay(httpx.Response(429), 0) == 1.0
+    assert retry_delay(httpx.Response(429), 3) == 8.0
+    assert retry_delay(httpx.Response(429, headers={"Retry-After": "5"}), 0) == 5.0
+    assert retry_delay(httpx.Response(429, headers={"Retry-After": "600"}), 0) == 60.0

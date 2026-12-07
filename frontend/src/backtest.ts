@@ -12,11 +12,18 @@ export interface ParamInfo {
   help: string | null;
 }
 
+/** Suggested settings declared in the strategy (``presets = {...}``). */
+export interface Preset {
+  name: string;
+  params: Record<string, ParamValue>;
+}
+
 export interface ClassInfo {
   name: string;
   doc: string | null;
   line: number;
   params: ParamInfo[];
+  presets?: Preset[];
 }
 
 export interface CodeInfo {
@@ -83,6 +90,7 @@ export interface RunSettings {
   fill_model: "full" | "size_limited";
   extended_hours: boolean;
   benchmark: string;
+  warmup_bars?: number;
 }
 
 export type RunKind = "backtest" | "optimize" | "replay";
@@ -138,6 +146,8 @@ export interface BacktestRequest {
   fill_model: "full" | "size_limited";
   extended_hours: boolean;
   benchmark: string;
+  /** Bars of history fed in before the start (orders ignored), like a live bot's warm-up. */
+  warmup_bars: number;
 }
 
 export interface OptimizeRequest extends BacktestRequest {
@@ -349,6 +359,24 @@ export function initialParams(
     out[p.name] = v !== undefined && typeof v === typeof p.default ? v : p.default;
   }
   return out;
+}
+
+/** Warm-up of a new backtest: covers a 200-day average or 12 months of momentum. */
+export const DEFAULT_WARMUP = 300;
+
+/** The preset whose values all match the form (unset parameters count as defaults). */
+export function matchingPreset(
+  cls: ClassInfo | undefined,
+  values: Record<string, ParamValue | null>,
+): number {
+  const presets = cls?.presets ?? [];
+  return presets.findIndex((preset) =>
+    (cls?.params ?? []).every((p) => {
+      const want = p.name in preset.params ? preset.params[p.name] : p.default;
+      const have = values[p.name] ?? p.default;
+      return want === have;
+    }),
+  );
 }
 
 /** Parse a form field into the parameter's type; null when it isn't valid. */

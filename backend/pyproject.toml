@@ -58,6 +58,8 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["E501"]
+# Strategy templates: "presets = {...}" is a plain class attribute on purpose.
+"voidtrader/sdk/examples/*" = ["RUF012"]
 
 [tool.ruff.lint.isort]
 known-third-party = ["alembic"]

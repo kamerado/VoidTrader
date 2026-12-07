@@ -17,8 +17,10 @@ import {
   botKeys,
   bots,
   changedParams,
+  DEFAULT_WARMUP,
   initialParams,
   isActive,
+  matchingPreset,
   num,
   parseParam,
   pct,
@@ -386,6 +388,7 @@ function Workspace({
               strategyId: strategy.id,
               cls: liveClass,
               params: initialParams(liveClass, runs.data?.[0]?.params),
+              warmup: runs.data?.[0]?.settings.warmup_bars,
             }}
             defaultName={strategy.name}
             onClose={() => setGoLive(false)}
@@ -527,6 +530,7 @@ function RunForm({
   const [spread, setSpread] = useState(String(s?.spread_bps ?? 2));
   const [fill, setFill] = useState<"full" | "size_limited">(s?.fill_model ?? "full");
   const [ext, setExt] = useState(s?.extended_hours ?? false);
+  const [warmup, setWarmup] = useState(String(s?.warmup_bars ?? DEFAULT_WARMUP));
   const bench0 = s?.benchmark ?? "auto";
   const [bench, setBench] = useState<Bench>(
     bench0 === "auto" || bench0 === "none" ? bench0 : "custom",
@@ -555,6 +559,10 @@ function RunForm({
   const plan = planOptimization(space, badRanges, opt, days);
   const cashNum = Number(cash);
   const spreadNum = Number(spread);
+  const warmupNum = Number(warmup);
+  const warmupOk =
+    warmup.trim() !== "" && Number.isInteger(warmupNum) && warmupNum >= 0 && warmupNum <= 5000;
+  const preset = matchingPreset(cls, parsed);
   const problem = info.error
     ? "Fix the error in the code first."
     : !classes.length
@@ -569,9 +577,11 @@ function RunForm({
               ? "Starting cash must be above zero."
               : !(spreadNum >= 0)
                 ? "The spread can't be negative."
-                : optimizing
-                  ? plan.problem
-                  : null;
+                : !warmupOk
+                  ? "The warm-up must be a whole number of bars from 0 to 5000."
+                  : optimizing
+                    ? plan.problem
+                    : null;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -587,6 +597,7 @@ function RunForm({
       fill_model: fill,
       extended_hours: ext,
       benchmark: bench === "custom" ? benchSymbol.trim() || "auto" : bench,
+      warmup_bars: warmupNum,
     };
     if (!optimizing) return onRun(req);
     onOptimize({
@@ -646,6 +657,33 @@ function RunForm({
                 </button>
               )}
             </legend>
+            {(cls.presets?.length ?? 0) > 0 && (
+              <label className="field preset-field">
+                <span>Suggested settings</span>
+                <select
+                  value={preset >= 0 ? String(preset) : ""}
+                  onChange={(e) => {
+                    const chosen = cls.presets?.[Number(e.target.value)];
+                    if (!chosen) return;
+                    setValues(
+                      Object.fromEntries(
+                        Object.entries(chosen.params).map(([k, v]) => [
+                          k,
+                          typeof v === "boolean" ? v : String(v),
+                        ]),
+                      ),
+                    );
+                  }}
+                >
+                  <option value="">{preset >= 0 ? "" : "Custom"}</option>
+                  {cls.presets?.map((p, i) => (
+                    <option key={p.name} value={String(i)}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {cls.params.map((p) =>
               varied(p.name) ? (
                 <div key={p.name} className="field varied">
@@ -823,6 +861,18 @@ function RunForm({
                 />
               </label>
             )}
+            <label
+              className="field"
+              title="Bars of history fed to the strategy before the start, so its averages are ready on day one"
+            >
+              <span>Warm-up (bars)</span>
+              <input
+                value={warmup}
+                inputMode="numeric"
+                aria-invalid={!warmupOk}
+                onChange={(e) => setWarmup(e.target.value)}
+              />
+            </label>
           </div>
           <label className="check">
             <input type="checkbox" checked={ext} onChange={(e) => setExt(e.target.checked)} />
@@ -830,7 +880,9 @@ function RunForm({
           </label>
           <p className="muted small">
             The spread is the gap between bid and ask that every market order pays. Automatic
-            benchmark: SPY for stocks, BTC for crypto.
+            benchmark: SPY for stocks, BTC for crypto. Warm-up: history the strategy sees before the
+            start (its orders are ignored), as a live bot does, so a 200-day average is ready on the
+            first day.
           </p>
         </details>
         {optimizing && <OptimizeOptions opt={opt} setOpt={setOpt} plan={plan} />}

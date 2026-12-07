@@ -28,6 +28,24 @@ class Rebalance(Strategy):
     #: Only adjust holdings at least this many percentage points off target (0 = always).
     band: float = 2.0
 
+    #: Settings worth testing. The strategy editor offers them as "Suggested settings".
+    presets = {
+        "60/40: US stocks and bonds": {"targets": "SPY:60, IEF:40", "frequency": "quarterly"},
+        "Three-fund: US stocks, world stocks, bonds": {
+            "targets": "SPY:50, EFA:20, IEF:30",
+            "frequency": "quarterly",
+        },
+        "Permanent portfolio: stocks, long bonds, gold, T-bills": {
+            "targets": "SPY:25, TLT:25, GLD:25, BIL:25",
+            "frequency": "quarterly",
+        },
+        "Crypto pair: half Bitcoin, half Ethereum": {
+            "targets": "BTC-USD:50, ETH-USD:50",
+            "frequency": "monthly",
+            "band": 5.0,
+        },
+    }
+
     def initialize(self) -> None:
         if self.frequency not in ("daily", "weekly", "monthly", "quarterly"):
             raise ValueError("frequency must be daily, weekly, monthly or quarterly")
@@ -96,7 +114,8 @@ class Rebalance(Strategy):
             self.buy_underweight()
 
     def buy_underweight(self) -> None:
-        cash = self.portfolio.buying_power * 0.97  # room for fees and the price moving
+        # What the broker holds back on a market order (fees, a price buffer) stays free.
+        cash = self.portfolio.buying_power / (1 + self._broker.order_headroom())
         for sym, diff in sorted(self.drift().items(), key=lambda x: -x[1]):
             price = self.price(sym)
             if diff <= 0 or not price or cash <= 0:

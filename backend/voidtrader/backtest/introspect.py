@@ -23,11 +23,19 @@ class ParamInfo:
 
 
 @dataclass(slots=True)
+class Preset:
+    name: str
+    params: dict[str, Any]
+
+
+@dataclass(slots=True)
 class ClassInfo:
     name: str
     doc: str | None
     line: int
     params: list[ParamInfo] = field(default_factory=list)
+    #: Suggested settings: ``presets = {"label": {"param": value, ...}, ...}`` in the class.
+    presets: list[Preset] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -101,6 +109,44 @@ def _params(cls: ast.ClassDef, lines: list[str]) -> list[ParamInfo]:
     return out
 
 
+def _presets(cls: ast.ClassDef, params: dict[str, ParamInfo]) -> list[Preset] | None:
+    """``presets = {...}`` in the class body: a literal dict of label -> parameters. Values
+    of unknown parameters or the wrong type are dropped (the editor fills a form with them).
+    None when the class defines no presets."""
+    for stmt in cls.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target, value = stmt.targets[0], stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            target, value = stmt.target, stmt.value  # presets: ClassVar[...] = {...}
+        else:
+            continue
+        if not (isinstance(target, ast.Name) and target.id == "presets"):
+            continue
+        try:
+            raw = ast.literal_eval(value)
+        except (ValueError, SyntaxError, TypeError):
+            return []
+        if not isinstance(raw, dict):
+            return []
+        out = []
+        for label, values in raw.items():
+            if not isinstance(label, str) or not isinstance(values, dict):
+                continue
+            clean: dict[str, Any] = {}
+            for name, raw_value in values.items():
+                p = params.get(name)
+                if p is None:
+                    continue
+                v: Any = raw_value
+                if p.type == "float" and isinstance(v, int) and not isinstance(v, bool):
+                    v = float(v)
+                if isinstance(v, TYPES[p.type]) and (p.type == "bool" or not isinstance(v, bool)):
+                    clean[name] = v
+            out.append(Preset(label, clean))
+        return out
+    return None
+
+
 def inspect_code(code: str) -> CodeInfo:
     try:
         tree = ast.parse(code)
@@ -122,8 +168,11 @@ def inspect_code(code: str) -> CodeInfo:
         for parent in parents:  # inherited parameters first, like Strategy.parameters()
             params.update({p.name: p for p in parent.params})
         params.update({p.name: p for p in _params(node, lines)})
+        presets = _presets(node, params)
+        if presets is None:  # inherited, like the parameters
+            presets = [p for parent in parents for p in parent.presets]
         classes[node.name] = ClassInfo(
-            node.name, ast.get_docstring(node), node.lineno, list(params.values())
+            node.name, ast.get_docstring(node), node.lineno, list(params.values()), presets
         )
     error = None
     if not classes:

@@ -285,6 +285,17 @@ all of them (an order sent when the first fills is no longer checked against the
 **Done when:** the same SMA-cross code that was backtested runs live on paper for a week, unattended,
 and its fills are consistent with what the backtester would have produced for that week.
 
+**After 6c: strategy library.** Five daily-bar templates of the strategies people most often report working
+(trend filter, dual momentum, momentum rotation, RSI(2) pullback, Donchian breakout), each with
+"Suggested settings" (`presets` in the class, read by the code inspector); presets for the SMA crossover
+(daily golden cross) and Rebalance (60/40, three-fund, permanent portfolio). Backtests take a warm-up like
+live bots (form default 300 bars). Fixed on the way: daily benchmark closes were stamped at the bar's start
+and so compared with the strategy's previous day, which made beta, alpha and correlation meaningless;
+history downloads now fetch consecutive missing months in one request and retry rate-limit (429) answers;
+the multi-asset templates size buys by what the broker holds back for fees and price moves (crypto buys
+were being rejected). Known limit: Alpaca's free IEX feed has US stock daily bars only from mid-2020; its
+SIP feed goes back to 2016 for history older than 15 minutes.
+
 ## Phase 7: Forex
 - OANDA practice-account adapter (streaming prices + history)
 - Forex account type: leverage, margin per position, pip value, lots, P&L conversion to base currency

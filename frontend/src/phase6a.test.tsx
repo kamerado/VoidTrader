@@ -239,6 +239,19 @@ describe("bot dashboard", () => {
 });
 
 describe("run live dialog", () => {
+  it("starts with the backtest's warm-up", async () => {
+    on("GET", "/accounts", []);
+    const source: LiveSource = {
+      kind: "run",
+      runId: "r1",
+      className: "DualMomentum",
+      params: {},
+      warmup: 300,
+    };
+    renderAt("/dialog", <RunLiveDialog source={source} defaultName="x" onClose={() => {}} />);
+    expect(await screen.findByRole("textbox", { name: /Warm-up bars/ })).toHaveValue("300");
+  });
+
   it("creates a bot from a backtest on a new account and opens it", async () => {
     on("GET", "/accounts", []);
     on("POST", "/bots", bot({ id: "b9" }));

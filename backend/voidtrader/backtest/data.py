@@ -66,6 +66,18 @@ def months(start: datetime, end: datetime) -> Iterator[tuple[int, int]]:
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
 
 
+def _runs(todo: list[tuple[int, int]]) -> Iterator[list[tuple[int, int]]]:
+    """Split a sorted list of (year, month) into runs of consecutive months."""
+    run: list[tuple[int, int]] = []
+    for y, m in todo:
+        if run and (y * 12 + m) - (run[-1][0] * 12 + run[-1][1]) != 1:
+            yield run
+            run = []
+        run.append((y, m))
+    if run:
+        yield run
+
+
 def month_bounds(y: int, m: int) -> tuple[datetime, datetime]:
     nxt = (y + 1, 1) if m == 12 else (y, m + 1)
     return datetime(y, m, 1, tzinfo=UTC), datetime(*nxt, 1, tzinfo=UTC)
@@ -99,6 +111,7 @@ class BarCache:
         source = src.name if src else None
         now = self.clock.now()
         frames: list[pl.DataFrame] = []
+        todo: list[tuple[int, int]] = []  # months to download, in order
         for y, m in months(start, end):
             lo, hi = month_bounds(y, m)
             complete = hi <= now
@@ -112,9 +125,15 @@ class BarCache:
                 continue
             if src is None:
                 raise DataUnavailable(f"no market-data source for {symbol} ({exchange_code})")
+            todo.append((y, m))
+        # Consecutive months come in one request: 20 years of daily bars is one call
+        # instead of 240 (which also ran into the providers' rate limits).
+        for run in _runs(todo):
+            assert src is not None
+            lo, hi = month_bounds(*run[0])[0], month_bounds(*run[-1])[1]
             bars = await src.fetch_bars(symbol, tf, lo, min(hi, now))
-            self.fetched += 1
-            df = pl.DataFrame(
+            self.fetched += len(run)
+            whole = pl.DataFrame(
                 {
                     "ts": [b.ts for b in bars],
                     "open": [float(b.open) for b in bars],
@@ -125,15 +144,19 @@ class BarCache:
                 },
                 schema=SCHEMA,
             )
-            if complete:
-                # Write then rename: several backtests may fetch the same month at once.
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
-                df.write_parquet(tmp)
-                os.replace(tmp, path)
-            else:
-                _RECENT[path] = (time.monotonic(), df)
-            frames.append(df)
+            for y, m in run:
+                m_lo, m_hi = month_bounds(y, m)
+                df = whole.filter((pl.col("ts") >= m_lo) & (pl.col("ts") < m_hi))
+                path = self.path(src.name, symbol, tf, y, m)
+                if m_hi <= now:
+                    # Write then rename: several backtests may fetch the same month at once.
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+                    df.write_parquet(tmp)
+                    os.replace(tmp, path)
+                else:
+                    _RECENT[path] = (time.monotonic(), df)
+                frames.append(df)
         if not frames:
             return pl.DataFrame(schema=SCHEMA)
         df = pl.concat(frames).unique("ts", keep="last").sort("ts")

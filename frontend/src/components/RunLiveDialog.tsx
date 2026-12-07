@@ -17,14 +17,18 @@ import {
   type CreateBotRequest,
 } from "../livebots";
 
-export type LiveSource =
+export type LiveSource = (
   | {
       kind: "strategy";
       strategyId: string;
       cls: ClassInfo | undefined;
       params: Record<string, ParamValue>;
     }
-  | { kind: "run"; runId: string; className: string | null; params: Record<string, ParamValue> };
+  | { kind: "run"; runId: string; className: string | null; params: Record<string, ParamValue> }
+) & {
+  /** The backtest's warm-up, so the bot starts with the same history behind it. */
+  warmup?: number;
+};
 
 export function RunLiveDialog({
   source,
@@ -47,7 +51,7 @@ export function RunLiveDialog({
   const [cash, setCash] = useState("100000");
   const [type, setType] = useState<AccountType>("cash");
   const [accountId, setAccountId] = useState("");
-  const [warmup, setWarmup] = useState("200");
+  const [warmup, setWarmup] = useState(String(source.warmup || 200));
   const [extended, setExtended] = useState(false);
   const [guards, setGuards] = useState(guardrailText(DEFAULT_GUARDRAILS));
   const [startNow, setStartNow] = useState(true);

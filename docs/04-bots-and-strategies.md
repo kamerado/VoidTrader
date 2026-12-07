@@ -227,6 +227,19 @@ other people's code would need one container per bot with no network (see archit
 ### 5.4 Template bots (pattern C) & visual builder (pattern D)
 - Templates are just SDK strategies with a parameter form: Grid, DCA, Rebalance and TWAP are built
   (`voidtrader/sdk/examples/`); Trailing-TP is a single order type (a trailing stop) rather than a bot.
+- **The reported classics** are templates too, each citing its source and saying honestly what people
+  report and where it fails: `trend_filter.py` (hold while above the 200-day average, Faber 2007),
+  `dual_momentum.py` (Antonacci's GEM), `momentum_rotation.py` (best N funds by momentum, optional trend
+  filter, GTAA-style), `rsi2_pullback.py` (Connors' RSI(2)) and `donchian_breakout.py` (Turtle channels).
+  They trade daily bars, where the edges people report live; on 1- to 5-minute bars the same rules mostly
+  trade noise and pay fees.
+- **Suggested settings.** A strategy can declare `presets = {"label": {"param": value, ...}}` in its class
+  (a plain class attribute, not a parameter). The code inspector reads it without running the code, drops
+  unknown names and wrong types, and the run form offers the presets in a "Suggested settings" list.
+- **Warm-up in backtests.** `warmup_bars` (API, CLI `--warmup`, run form; the form defaults to 300) feeds
+  that much history through `on_bar` before the start with orders ignored, exactly as a live bot warms up,
+  so a strategy needing a 200-day average or 12 months of momentum trades from day one and its backtest
+  starts in the same state as the bot. "Run live" carries the backtest's warm-up over.
 - The visual builder produces a rule tree (JSON) that a generic `RuleStrategy` interprets. The same engine,
   backtester and risk controls apply.
 - **Webhook signals** (Phase 6b): a secret URL per webhook (`POST /api/hooks/<token>`) accepts

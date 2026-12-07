@@ -24,7 +24,10 @@ from voidtrader import __version__
 from voidtrader.core.clock import Clock
 from voidtrader.core.money import to_decimal
 from voidtrader.marketdata.feed import EventHandler, FatalFeedError, Feed, FeedError, StatusHandler
-from voidtrader.marketdata.sources.base import MarketDataSource, SourceUnavailable, decimal_json
+from voidtrader.marketdata.sources.base import (
+    MarketDataSource,
+    get_json,
+)
 from voidtrader.marketdata.types import (
     Bar,
     MarketEvent,
@@ -204,12 +207,7 @@ class AlpacaSource(MarketDataSource):
         return AlpacaFeed(self.stream_url, self._key_id, self._secret, on_event, on_status, clock)
 
     async def _get(self, path: str, params: dict[str, Any]) -> Any:
-        try:
-            resp = await self._client.get(self.data_url + path, params=params)
-            resp.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise SourceUnavailable(f"alpaca {path}: {exc}") from exc
-        return decimal_json(resp)
+        return await get_json(self._client, self.data_url + path, params, f"alpaca {path}")
 
     async def fetch_bars(
         self, symbol: str, tf: Timeframe, start: datetime, end: datetime

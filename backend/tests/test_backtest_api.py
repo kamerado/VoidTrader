@@ -87,6 +87,35 @@ def test_inspect_params_help_and_inheritance() -> None:
     assert "_hidden" not in {p.name for p in slow.params}
 
 
+def test_inspect_presets() -> None:
+    extra = """
+    presets = {
+        "Fast": {"hold": 2, "size": 1},
+        "Odd": {"hold": "x", "nope": 1, "size": True},
+        "Not a dict": 3,
+    }
+
+
+class Slow(Flip):
+    hold: int = 10
+
+
+class Own(Flip):
+    presets: ClassVar[dict] = {"Mine": {"symbol": "ETH-USD"}}
+"""
+    flip, slow, own = inspect_code(BOT + extra).classes
+    # An int for a float parameter is fine; wrong types and unknown names are dropped.
+    assert [(p.name, p.params) for p in flip.presets] == [
+        ("Fast", {"hold": 2, "size": 1.0}),
+        ("Odd", {}),
+    ]
+    assert isinstance(flip.presets[0].params["size"], float)
+    assert [p.name for p in slow.presets] == ["Fast", "Odd"]  # inherited
+    assert [(p.name, p.params) for p in own.presets] == [("Mine", {"symbol": "ETH-USD"})]
+    assert inspect_code(BOT).classes[0].presets == []
+    assert inspect_code(BOT + "\n    presets = make()\n").classes[0].presets == []
+
+
 def test_inspect_errors() -> None:
     err = inspect_code("class A(Strategy):\n    def f(:\n").error
     assert err is not None and err.line == 2
@@ -117,6 +146,24 @@ async def test_templates_and_crud(client) -> None:
 
 
 # --------------------------------------------------------------------------- backtests
+
+
+async def test_backtest_warm_up(client) -> None:
+    """The strategy sees ``warmup_bars`` of history before the start, like a live bot."""
+    s = await make_strategy(client)
+    r = await client.post(
+        "/api/v1/backtests", json={"strategy_id": s["id"], **RUN, "warmup_bars": 30}
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["settings"]["warmup_bars"] == 30
+    run = await wait_done(client, r.json()["id"])
+    assert run["status"] == "done", run["error"]
+    rep = (await client.get(f"/api/v1/backtests/{run['id']}/report")).json()
+    assert rep["plots"]["n"][0][1] == 31  # 30 bars seen before the first one plotted
+    bad = await client.post(
+        "/api/v1/backtests", json={"strategy_id": s["id"], **RUN, "warmup_bars": 9000}
+    )
+    assert bad.status_code == 422
 
 
 async def test_backtest_runs_and_reports(client) -> None:

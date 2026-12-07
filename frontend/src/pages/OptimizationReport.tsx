@@ -137,6 +137,7 @@ function useBacktestParams(run: Run) {
         fill_model: s.fill_model,
         extended_hours: s.extended_hours,
         benchmark: s.benchmark,
+        warmup_bars: s.warmup_bars ?? 0,
       });
     },
     onSuccess: (r) => {

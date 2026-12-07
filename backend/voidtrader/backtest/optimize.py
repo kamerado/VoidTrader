@@ -571,6 +571,7 @@ async def optimize(
             "fill_model": base.fill_model,
             "extended_hours": base.extended_hours,
             "benchmark": base.benchmark,
+            "warmup_bars": base.warmup_bars,
         },
         "folds": folds,
         "oos": oos,

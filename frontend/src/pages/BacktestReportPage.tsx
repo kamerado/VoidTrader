@@ -209,7 +209,13 @@ function RunView({ run }: { run: Run }) {
 
       {goLive && (
         <RunLiveDialog
-          source={{ kind: "run", runId: run.id, className: run.class_name, params: run.params }}
+          source={{
+            kind: "run",
+            runId: run.id,
+            className: run.class_name,
+            params: run.params,
+            warmup: run.settings.warmup_bars,
+          }}
           defaultName={`${run.class_name ?? run.strategy_name} live`}
           onClose={() => setGoLive(false)}
         />

@@ -175,6 +175,7 @@ async def _backtest(args: argparse.Namespace) -> int:
         extended_hours=args.extended_hours,
         benchmark=bench if bench in (None, "auto") else bench.upper(),
         broker=BrokerConfig.from_settings(settings),
+        warmup_bars=args.warmup,
     )
 
     engine = make_engine(settings.database_url)
@@ -260,6 +261,9 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--fill-model", choices=["full", "size_limited"], default="full")
     p_bt.add_argument("--extended-hours", action="store_true", help="include pre/post-market")
     p_bt.add_argument("--benchmark", default="auto", help="symbol to compare with, or none")
+    p_bt.add_argument(
+        "--warmup", type=int, default=0, help="bars of history fed in before the start (0)"
+    )
     p_bt.add_argument(
         "--param", action="append", default=[], metavar="NAME=VALUE", help="strategy parameter"
     )

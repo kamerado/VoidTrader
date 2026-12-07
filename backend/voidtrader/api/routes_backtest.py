@@ -87,6 +87,9 @@ class BacktestIn(BaseModel):
     fill_model: Literal["full", "size_limited"] = "full"
     extended_hours: bool = False
     benchmark: str = Field(default="auto", max_length=32)
+    #: Bars of history fed to the strategy before the start (orders ignored), so its
+    #: indicators are ready on the first day, as a live bot's are.
+    warmup_bars: int = Field(default=0, ge=0, le=5000)
 
     @model_validator(mode="after")
     def _period(self) -> BacktestIn:
@@ -360,6 +363,7 @@ def _run_settings(body: BacktestIn) -> dict[str, Any]:
         "fill_model": body.fill_model,
         "extended_hours": body.extended_hours,
         "benchmark": _benchmark(body.benchmark),
+        "warmup_bars": body.warmup_bars,
     }
 
 

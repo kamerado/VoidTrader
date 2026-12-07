@@ -748,7 +748,16 @@ class Backtester:
         except (ValueError, DataUnavailable) as exc:
             self.warnings.append(f"No benchmark: {exc}")
             return None, []
-        return row["symbol"], [(b.ts, b.close) for b in to_bars(df)]
+        # Stamp each close when it happens (a daily bar's ts is its start: midnight), so
+        # the benchmark's day lines up with the strategy's when they are compared.
+        stock = row["asset_class"] in US_STOCK_CLASSES
+        sessions: dict[date, TradingDay | None] = {}
+        closes = []
+        for bar in to_bars(df):
+            span = bar_span(bar.ts, Timeframe.D1, stock, False, sessions)
+            if span is not None:
+                closes.append((span[1], bar.close))
+        return row["symbol"], closes
 
     def _add_warnings(self, frames: dict[str, list[HistBar]]) -> None:
         s = self.settings

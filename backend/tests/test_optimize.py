@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -352,3 +352,63 @@ async def test_examples_run_and_trade(
         assert any("TWAP done" in msg for _, _, msg in result.logs), result.logs[-3:]
     if file == "opening_range.py":  # flat every night
         assert not result.final_positions or result.final_positions[0].qty == 0
+
+
+def test_every_preset_makes_a_valid_strategy() -> None:
+    from voidtrader.backtest.introspect import inspect_code
+
+    seen = 0
+    for path in sorted(EXAMPLES.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        info = inspect_code(path.read_text(encoding="utf-8"))
+        cls = load_strategy(path)
+        declared = {p.name for p in info.classes[0].params}
+        raw = getattr(cls, "presets", {})
+        for preset in info.classes[0].presets:
+            assert preset.params == raw[preset.name], (path.name, preset.name)  # nothing dropped
+            assert set(preset.params) <= declared
+            cls(**preset.params)  # names and types accepted
+            seen += 1
+    assert seen >= 20
+
+
+@pytest.mark.parametrize(
+    "file, params, symbols",
+    [
+        ("trend_filter.py", {"sma": 20, "band": 0.0, "safe": "TLT"}, {"SPY", "TLT"}),
+        ("trend_filter.py", {"symbol": "BTC-USD", "sma": 20, "band": 2.0}, {"BTC-USD"}),
+        (
+            "dual_momentum.py",
+            {"risky": "SPY, QQQ", "safe": "TLT", "cash": "", "lookback": 20},
+            {"SPY", "QQQ", "TLT"},
+        ),
+        (
+            "momentum_rotation.py",
+            {"universe": "SPY, QQQ, IWM, GLD, TLT", "lookback": 20, "trend_sma": 0},
+            {"SPY", "QQQ", "IWM", "GLD", "TLT"},
+        ),
+        ("rsi2_pullback.py", {"trend_sma": 0, "entry": 30.0}, {"SPY"}),
+        ("donchian_breakout.py", {"entry": 20, "exit": 10, "stop_atr": 2.0}, {"BTC-USD"}),
+    ],
+)
+async def test_daily_examples_trade_from_the_first_day(
+    tmp_path, file: str, params: dict[str, Any], symbols: set[str]
+) -> None:
+    """Daily strategies with long look-backs: with a warm-up they trade from the start, buy
+    only what they may (all of it in cash accounts) and never hold more than allowed."""
+    cls = load_strategy(EXAMPLES / file)
+    cache = BarCache(tmp_path, SourceRegistry([WalkSource()]), SimClock(NOW))
+    start, end = day("2026-03-01"), day("2026-11-01")
+    settings = BacktestSettings(start=start, end=end, benchmark=None, warmup_bars=60)
+    bt = Backtester(cls(**params), settings, cache)
+    result = await bt.run()
+    assert result.fills, f"{file} never traded"
+    errors = [msg for _, lvl, msg in result.logs if lvl in ("ERROR", "WARNING")]
+    assert not errors, errors[:3]  # no rejected orders, no waiting for history
+    assert {f.symbol for f in result.fills} <= symbols
+    assert result.fills[0].ts - start < timedelta(days=45)
+    held = [p for p in result.final_positions if p.qty]
+    assert all(p.qty > 0 for p in held)
+    top = params.get("top", 2) if file == "momentum_rotation.py" else 1
+    assert len(held) <= top, held

@@ -120,17 +120,33 @@ async def test_bar_cache_keeps_finished_months(tmp_path, monkeypatch) -> None:
     cache = BarCache(tmp_path, SourceRegistry([src]), clock)
     start, end = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 3, 10, tzinfo=UTC)
     df = await cache.load("BTC-USD", "COINBASE", Timeframe.H1, start, end)
-    assert src.calls == 3 and df.height == (31 + 28 + 9) * 24
+    assert src.calls == 1 and df.height == (31 + 28 + 9) * 24  # one request for all three
     assert df["ts"].is_sorted() and df["ts"].min() == start
     assert cache.path("walk", "BTC-USD", Timeframe.H1, 2026, 2).exists()
     assert not cache.path("walk", "BTC-USD", Timeframe.H1, 2026, 3).exists()  # still running
     again = await cache.load("BTC-USD", "COINBASE", Timeframe.H1, start, end)
-    assert src.calls == 3  # the current month was fetched moments ago: kept in memory
+    assert src.calls == 1  # the current month was fetched moments ago: kept in memory
     assert again.equals(df)
     monkeypatch.setattr(data, "RECENT_TTL", 0.0)
     again = await cache.load("BTC-USD", "COINBASE", Timeframe.H1, start, end)
-    assert src.calls == 4  # once that expires, only the current month is fetched again
+    assert src.calls == 2  # once that expires, only the current month is fetched again
+    assert cache.fetched == 4
     assert again.equals(df)
+
+
+async def test_bar_cache_fetches_each_gap_once(tmp_path) -> None:
+    src = WalkSource()
+    clock = SimClock(datetime(2026, 6, 15, tzinfo=UTC))
+    cache = BarCache(tmp_path, SourceRegistry([src]), clock)
+    feb = (datetime(2026, 2, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC))
+    await cache.load("BTC-USD", "COINBASE", Timeframe.D1, *feb)
+    assert src.calls == 1
+    start, end = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 5, 1, tzinfo=UTC)
+    df = await cache.load("BTC-USD", "COINBASE", Timeframe.D1, start, end)
+    assert src.calls == 3  # January, then March-April in one go; February from disk
+    assert df.height == 31 + 28 + 31 + 30 and df["ts"].is_unique().all()
+    for m in (1, 3, 4):
+        assert cache.path("walk", "BTC-USD", Timeframe.D1, 2026, m).exists()
 
 
 # --------------------------------------------------------------------------- fills
@@ -353,6 +369,20 @@ def test_drawdown() -> None:
     assert worst == pytest.approx(-0.25)
     assert days == 3  # peak on day 1, recovered on day 4
     assert series[2] == pytest.approx(-0.25) and series[-1] == pytest.approx(125 / 130 - 1)
+
+
+async def test_benchmark_days_line_up_with_the_strategy(tmp_path) -> None:
+    """Holding the benchmark itself: beta and correlation close to 1. (Daily benchmark
+    closes used to land on the day before, which made these numbers meaningless.)"""
+    from voidtrader.sdk.examples.rebalance import Rebalance
+
+    start, end = datetime(2026, 6, 1, tzinfo=UTC), datetime(2026, 11, 1, tzinfo=UTC)
+    for sym in ("AAPL", "ETH-USD"):
+        strat = Rebalance(targets=f"{sym}:95", frequency="quarterly", band=50)
+        r = await run(strat, WalkSource(), tmp_path, start, end, benchmark=sym)
+        m = build_report(r)["metrics"]
+        assert m["correlation"] > 0.99, (sym, m)
+        assert m["beta"] == pytest.approx(0.95, abs=0.03), (sym, m)
 
 
 async def test_report_is_json_and_readable(tmp_path) -> None:

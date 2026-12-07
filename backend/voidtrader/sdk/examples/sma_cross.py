@@ -24,6 +24,25 @@ class SmaCross(Strategy):
     #: Fraction of equity to invest when long (0.95 leaves room for fees and price moves).
     allocation: float = 0.95
 
+    #: Settings worth testing. The strategy editor offers them as "Suggested settings".
+    #: The daily "golden cross" (50/200) is the version people quote; on 1- to 5-minute bars
+    #: the same rule mostly trades noise, and fees eat it (crypto pays 0.6% a trade).
+    presets = {
+        "Golden cross: S&P 500 (SPY), daily 50/200": {
+            "symbol": "SPY",
+            "timeframe": "1d",
+            "fast": 50,
+            "slow": 200,
+        },
+        "Golden cross: Nasdaq 100 (QQQ), daily 50/200": {
+            "symbol": "QQQ",
+            "timeframe": "1d",
+            "fast": 50,
+            "slow": 200,
+        },
+        "Bitcoin, daily 20/100": {"symbol": "BTC-USD", "timeframe": "1d", "fast": 20, "slow": 100},
+    }
+
     def initialize(self) -> None:
         if self.fast >= self.slow:
             raise ValueError("fast must be shorter than slow")

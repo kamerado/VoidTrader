@@ -108,10 +108,15 @@ and the account panel (bottom: positions, orders, history, fills).
 
 ### Backtesting a bot
 
-Open **Bots** in the web UI, pick a template (blank, SMA crossover, RSI mean reversion, opening-range breakout,
-pairs trading, dollar-cost averaging, grid trading, portfolio rebalancing, TWAP execution) and edit the code in
-the browser. The typed class attributes become a form; choose a period, press **Run backtest** and watch the
-progress. Each finished run has a report (equity vs SPY, drawdown, trades on the price chart, monthly returns,
+Open **Bots** in the web UI, pick a template and edit the code in the browser. The templates include the
+strategies people most often report working, each from its original source: a 200-day **trend filter**
+(Faber), **dual momentum** (Antonacci), **momentum rotation** across asset classes or sectors, the
+**RSI(2) pullback** (Connors) and the **Donchian breakout** (the Turtles). Alongside them are the SMA
+crossover, RSI mean reversion, opening-range breakout, pairs trading, dollar-cost averaging, grid trading,
+portfolio rebalancing and TWAP execution. The typed class attributes become a form, and most templates offer
+**Suggested settings**: the published variants worth testing, one click each. Choose a period, press
+**Run backtest** and watch the progress. Backtests warm up on 300 bars of history before the start (change
+it under *More settings*), as a live bot does, so a 200-day average is ready on the first day. Each finished run has a report (equity vs SPY, drawdown, trades on the price chart, monthly returns,
 metrics, log), and you can tick several runs and **Compare** them. Errors in the code are underlined as you type,
 and a run that crashes points the editor at the failing line.
 
