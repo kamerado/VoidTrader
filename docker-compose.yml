@@ -47,6 +47,7 @@ services:
       VT_ALPACA_KEY_ID: ${VT_ALPACA_KEY_ID:-}
       VT_ALPACA_SECRET_KEY: ${VT_ALPACA_SECRET_KEY:-}
       VT_ALPACA_FEED: ${VT_ALPACA_FEED:-iex}
+      VT_ALPACA_HISTORY_FEED: ${VT_ALPACA_HISTORY_FEED:-sip}
     depends_on:
       db: { condition: service_healthy }
       redis: { condition: service_healthy }

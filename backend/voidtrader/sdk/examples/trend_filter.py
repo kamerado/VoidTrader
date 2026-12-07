@@ -13,7 +13,7 @@ average. In a steady bull market it trails buy-and-hold. ``band``
 cuts the whipsaw: it switches only once the close is that many percent past the average.
 
     voidtrader backtest voidtrader/sdk/examples/trend_filter.py --tf 1d \
-        --start 2021-01-01 --end 2026-12-01 --warmup 300
+        --start 2017-03-01 --end 2026-12-01 --warmup 300
 
 Give the backtest a warm-up of at least ``sma`` bars so the average is ready on day one.
 Judge it on the drawdown and the Sharpe ratio against the benchmark, not on the return

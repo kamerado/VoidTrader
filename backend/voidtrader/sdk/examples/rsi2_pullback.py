@@ -12,7 +12,7 @@ caps how long a trade can last and ``stop_pct`` can cut it. It works far less we
 single stocks and crypto, which trend more and bounce back less.
 
     voidtrader backtest voidtrader/sdk/examples/rsi2_pullback.py --tf 1d \
-        --start 2021-01-01 --end 2026-12-01 --warmup 300
+        --start 2017-03-01 --end 2026-12-01 --warmup 300
 
 The published tests buy at the close of the signal day. A bot sees that close only once
 the day is over, so here the order fills at the next open: a little worse, and closer to

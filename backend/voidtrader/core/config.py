@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     alpaca_key_id: SecretStr | None = None
     alpaca_secret_key: SecretStr | None = None
     alpaca_feed: Literal["iex", "sip"] = "iex"
+    #: History (backtests, charts, bot warm-up). "sip" works on the free plan for data older
+    #: than 15 minutes: the whole market's bars back to 2016 instead of IEX's from mid-2020.
+    alpaca_history_feed: Literal["iex", "sip"] = "sip"
     alpaca_stream_url: str = "wss://stream.data.alpaca.markets/v2"
     alpaca_data_url: str = "https://data.alpaca.markets"
     #: Trading API (paper), used read-only for asset flags (shortable, marginable, ...).

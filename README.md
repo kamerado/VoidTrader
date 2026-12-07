@@ -72,7 +72,11 @@ Crypto works out of the box. For stocks and ETFs:
 
 The free plan streams the **IEX** exchange only (real prices, but ~2–3% of US volume, so spreads look
 wider and volume smaller than on a real broker). `VT_ALPACA_FEED=sip` switches to the paid
-consolidated feed. Details: [docs/02-market-data.md](docs/02-market-data.md).
+consolidated feed. History is different: the free plan may read the consolidated (**SIP**) feed for
+anything older than 15 minutes, so backtests, charts and bot warm-ups use it by default
+(`VT_ALPACA_HISTORY_FEED=sip`): the whole market's bars back to 2016, where IEX history only starts in
+mid-2020. The newest 15 minutes still come from IEX, and if Alpaca refuses SIP the app falls back to IEX
+by itself. Details: [docs/02-market-data.md](docs/02-market-data.md).
 
 ### Trading
 

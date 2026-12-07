@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from websockets.asyncio.client import ClientConnection
@@ -26,6 +27,7 @@ from voidtrader.core.money import to_decimal
 from voidtrader.marketdata.feed import EventHandler, FatalFeedError, Feed, FeedError, StatusHandler
 from voidtrader.marketdata.sources.base import (
     MarketDataSource,
+    SourceUnavailable,
     get_json,
 )
 from voidtrader.marketdata.types import (
@@ -35,10 +37,15 @@ from voidtrader.marketdata.types import (
     Reference,
     Timeframe,
     Trade,
+    bucket_start,
     parse_ts,
 )
 
 log = logging.getLogger(__name__)
+
+NEW_YORK = ZoneInfo("America/New_York")
+#: Free plans may query the consolidated (SIP) feed for anything older than 15 minutes.
+SIP_DELAY = timedelta(minutes=16)
 
 STREAM_URL = "wss://stream.data.alpaca.markets/v2"
 DATA_URL = "https://data.alpaca.markets"
@@ -187,8 +194,15 @@ class AlpacaSource(MarketDataSource):
         stream_url: str = STREAM_URL,
         data_url: str = DATA_URL,
         client: httpx.AsyncClient | None = None,
+        history_feed: str | None = None,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self.feed = feed
+        #: Feed for historical bars. "sip" on a free plan: the whole market's trades (real
+        #: volume, history from 2016) for everything older than 15 minutes; the most
+        #: recent bars still come from ``feed``.
+        self.history_feed = history_feed or feed
+        self._now = now or (lambda: datetime.now(UTC))
         self._key_id, self._secret = key_id, secret
         self.stream_url = f"{stream_url.rstrip('/')}/{feed}"
         self.data_url = data_url.rstrip("/")
@@ -209,8 +223,37 @@ class AlpacaSource(MarketDataSource):
     async def _get(self, path: str, params: dict[str, Any]) -> Any:
         return await get_json(self._client, self.data_url + path, params, f"alpaca {path}")
 
+    @property
+    def cache_key(self) -> str:
+        return self.name if self.history_feed == "iex" else f"{self.name}-{self.history_feed}"
+
     async def fetch_bars(
         self, symbol: str, tf: Timeframe, start: datetime, end: datetime
+    ) -> list[Bar]:
+        if self.history_feed == self.feed:
+            return await self._bars(symbol, tf, start, end, self.feed)
+        # Bars that ended more than SIP_DELAY ago from the history feed, the rest from the
+        # live feed (so a bar is never stored half-built from delayed data).
+        cutoff = max(start, bucket_start(self._now() - SIP_DELAY, tf, NEW_YORK))
+        if cutoff <= start:
+            return await self._bars(symbol, tf, start, end, self.feed)
+        try:
+            old = await self._bars(symbol, tf, start, min(end, cutoff), self.history_feed)
+        except SourceUnavailable as exc:
+            if "403" not in str(exc):
+                raise
+            log.warning(
+                "Alpaca refused %s history (%s); using the %s feed for history from now on",
+                self.history_feed, exc, self.feed,
+            )  # fmt: skip
+            self.history_feed = self.feed
+            return await self._bars(symbol, tf, start, end, self.feed)
+        if end <= cutoff:
+            return old
+        return old + await self._bars(symbol, tf, cutoff, end, self.feed)
+
+    async def _bars(
+        self, symbol: str, tf: Timeframe, start: datetime, end: datetime, feed: str
     ) -> list[Bar]:
         bars: list[Bar] = []
         token: str | None = None
@@ -220,7 +263,7 @@ class AlpacaSource(MarketDataSource):
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "limit": 10000,
-                "feed": self.feed,
+                "feed": feed,
                 # Split-adjusted, like most charting platforms: no cliff on split days.
                 # (Dividends aren't adjusted: the chart shows the prices that traded.)
                 "adjustment": "split",

@@ -13,7 +13,7 @@ in choppy ones. The funds that use it trade dozens of markets at once to catch
 whichever is trending; on a single market the results depend a lot on luck.
 
     voidtrader backtest voidtrader/sdk/examples/donchian_breakout.py --symbol BTC-USD \
-        --tf 1d --start 2021-01-01 --end 2026-12-01 --warmup 300
+        --tf 1d --start 2017-03-01 --end 2026-12-01 --warmup 300
 
 ``stop_atr`` adds the Turtles' protective stop: sell if the close falls that many ATRs
 (average daily ranges, measured at the entry) below the entry price.

@@ -16,7 +16,7 @@ a boom). It suffers when leadership flips quickly, buying last month's winner ju
 before it turns. Turnover is low: a few trades a month.
 
     voidtrader backtest voidtrader/sdk/examples/momentum_rotation.py --tf 1d \
-        --start 2021-01-01 --end 2026-12-01 --warmup 300
+        --start 2017-03-01 --end 2026-12-01 --warmup 300
 
 Give the backtest (and a live bot) a warm-up of at least max(``lookback``,
 ``trend_sma``) + 10 bars, or it waits that long before its first trade.

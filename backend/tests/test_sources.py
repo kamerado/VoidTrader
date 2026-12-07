@@ -282,3 +282,78 @@ def test_retry_delay_honours_retry_after():
     assert retry_delay(httpx.Response(429), 3) == 8.0
     assert retry_delay(httpx.Response(429, headers={"Retry-After": "5"}), 0) == 5.0
     assert retry_delay(httpx.Response(429, headers={"Retry-After": "600"}), 0) == 60.0
+
+
+def _minute_bars_handler(log: list[dict[str, list[str]]], refuse_sip: bool = False):
+    """Alpaca bars endpoint: one bar per minute of the asked range; records each query."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = parse_qs(urlparse(str(request.url)).query)
+        log.append(q)
+        if refuse_sip and q["feed"] == ["sip"]:
+            return httpx.Response(
+                403, text='{"message":"subscription does not permit querying recent SIP data"}'
+            )
+        s, e = datetime.fromisoformat(q["start"][0]), datetime.fromisoformat(q["end"][0])
+        rows, ts = [], s
+        while ts < e:
+            rows.append(
+                {"t": ts.isoformat().replace("+00:00", "Z"), "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}
+            )
+            ts += timedelta(minutes=1)
+        return httpx.Response(200, text=json.dumps({"bars": rows, "next_page_token": None}))
+
+    return handler
+
+
+async def test_alpaca_history_from_sip_with_the_last_minutes_from_iex():
+    now = datetime(2026, 1, 2, 15, 0, 30, tzinfo=UTC)
+    log: list[dict[str, list[str]]] = []
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_minute_bars_handler(log)))
+    src = AlpacaSource("k", "s", client=client, history_feed="sip", now=lambda: now)
+    assert src.cache_key == "alpaca-sip"
+    start = datetime(2026, 1, 2, 14, 30, tzinfo=UTC)
+    bars = await src.fetch_bars("AAPL", Timeframe.M1, start, now)
+    # Up to 15:00 - 16 min (14:44) from SIP, the rest from IEX; no gap, no overlap.
+    assert [(q["feed"][0], q["start"][0][11:16], q["end"][0][11:16]) for q in log] == [
+        ("sip", "14:30", "14:44"),
+        ("iex", "14:44", "15:00"),
+    ]
+    assert len(bars) == 31 and len({b.ts for b in bars}) == 31
+    # Old history only: one SIP request.
+    log.clear()
+    await src.fetch_bars("AAPL", Timeframe.M1, start, start + timedelta(minutes=5))
+    assert [q["feed"] for q in log] == [["sip"]]
+    # Only recent bars: IEX alone.
+    log.clear()
+    await src.fetch_bars("AAPL", Timeframe.M1, now - timedelta(minutes=5), now)
+    assert [q["feed"] for q in log] == [["iex"]]
+    await src.aclose()
+
+
+async def test_alpaca_falls_back_to_iex_when_sip_is_refused():
+    now = datetime(2026, 1, 2, 15, 0, tzinfo=UTC)
+    log: list[dict[str, list[str]]] = []
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_minute_bars_handler(log, True)))
+    src = AlpacaSource("k", "s", client=client, history_feed="sip", now=lambda: now)
+    start = datetime(2026, 1, 2, 14, 0, tzinfo=UTC)
+    bars = await src.fetch_bars("AAPL", Timeframe.M1, start, now)
+    assert len(bars) == 60
+    assert [q["feed"] for q in log] == [["sip"], ["iex"]]
+    assert src.history_feed == "iex" and src.cache_key == "alpaca"  # for good
+    log.clear()
+    await src.fetch_bars("AAPL", Timeframe.M1, start, now)
+    assert [q["feed"] for q in log] == [["iex"]]
+    await src.aclose()
+
+
+def test_registry_reads_the_history_feed():
+    settings = Settings(
+        alpaca_key_id=SecretStr("k"), alpaca_secret_key=SecretStr("s"), alpaca_history_feed="iex"
+    )
+    src = build_registry(settings).sources["alpaca"]
+    assert isinstance(src, AlpacaSource) and src.history_feed == "iex" and src.feed == "iex"
+    default = build_registry(
+        Settings(alpaca_key_id=SecretStr("k"), alpaca_secret_key=SecretStr("s"))
+    )
+    assert default.sources["alpaca"].cache_key == "alpaca-sip"

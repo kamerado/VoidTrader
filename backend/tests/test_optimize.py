@@ -370,7 +370,7 @@ def test_every_preset_makes_a_valid_strategy() -> None:
             assert set(preset.params) <= declared
             cls(**preset.params)  # names and types accepted
             seen += 1
-    assert seen >= 20
+    assert seen >= 19
 
 
 @pytest.mark.parametrize(

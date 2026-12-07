@@ -108,7 +108,7 @@ class BarCache:
     ) -> pl.DataFrame:
         """Bars with start <= ts < end, oldest first."""
         src = self.registry.for_exchange(exchange_code) if self.registry else None
-        source = src.name if src else None
+        source = getattr(src, "cache_key", src.name) if src else None
         now = self.clock.now()
         frames: list[pl.DataFrame] = []
         todo: list[tuple[int, int]] = []  # months to download, in order
@@ -147,7 +147,8 @@ class BarCache:
             for y, m in run:
                 m_lo, m_hi = month_bounds(y, m)
                 df = whole.filter((pl.col("ts") >= m_lo) & (pl.col("ts") < m_hi))
-                path = self.path(src.name, symbol, tf, y, m)
+                key = getattr(src, "cache_key", src.name)  # read again: after any fallback
+                path = self.path(key, symbol, tf, y, m)
                 if m_hi <= now:
                     # Write then rename: several backtests may fetch the same month at once.
                     path.parent.mkdir(parents=True, exist_ok=True)

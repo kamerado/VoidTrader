@@ -15,7 +15,7 @@ had long dull stretches; much of its published record is from a time when the ru
 not been published yet.
 
     voidtrader backtest voidtrader/sdk/examples/dual_momentum.py --tf 1d \
-        --start 2021-01-01 --end 2026-12-01 --warmup 300
+        --start 2017-03-01 --end 2026-12-01 --warmup 300
 
 It needs ``lookback`` days of history before its first decision: give the backtest a
 warm-up of at least ``lookback`` + 10 bars (300 covers the classic 12 months), or it
@@ -47,12 +47,6 @@ class DualMomentum(Strategy):
             "safe": "AGG",
             "cash": "BIL",
             "lookback": 252,
-        },
-        "Same with 6-month momentum (reacts faster)": {
-            "risky": "SPY, EFA",
-            "safe": "AGG",
-            "cash": "BIL",
-            "lookback": 126,
         },
         "US stocks or gold, else cash, 12 months": {
             "risky": "SPY, GLD",

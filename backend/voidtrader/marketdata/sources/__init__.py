@@ -38,6 +38,7 @@ def build_registry(settings: Settings) -> SourceRegistry:
                 key,
                 secret,
                 feed=settings.alpaca_feed,
+                history_feed=settings.alpaca_history_feed,
                 stream_url=settings.alpaca_stream_url,
                 data_url=settings.alpaca_data_url,
             )

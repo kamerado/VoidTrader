@@ -62,6 +62,12 @@ class MarketDataSource(ABC):
     #: Exchange codes (refdata) this source provides data for.
     exchanges: frozenset[str]
 
+    @property
+    def cache_key(self) -> str:
+        """Names this source's history in on-disk caches; differs from ``name`` when the
+        same provider can serve different data (e.g. Alpaca's IEX vs SIP feeds)."""
+        return self.name
+
     @abstractmethod
     def create_feed(
         self, on_event: EventHandler, on_status: StatusHandler, clock: Clock | None = None

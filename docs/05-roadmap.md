@@ -293,8 +293,8 @@ live bots (form default 300 bars). Fixed on the way: daily benchmark closes were
 and so compared with the strategy's previous day, which made beta, alpha and correlation meaningless;
 history downloads now fetch consecutive missing months in one request and retry rate-limit (429) answers;
 the multi-asset templates size buys by what the broker holds back for fees and price moves (crypto buys
-were being rejected). Known limit: Alpaca's free IEX feed has US stock daily bars only from mid-2020; its
-SIP feed goes back to 2016 for history older than 15 minutes.
+were being rejected). Stock history now comes from Alpaca's SIP feed (free for data older than 15 minutes; back to 2016
+instead of IEX's mid-2020), with the newest minutes from IEX and an automatic fallback to IEX.
 
 ## Phase 7: Forex
 - OANDA practice-account adapter (streaming prices + history)

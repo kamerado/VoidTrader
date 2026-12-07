@@ -98,6 +98,16 @@ Real data feeds fail in predictable ways. Our ingestion layer must expect these:
 `Quote` / `Trade` / `Bar` objects. Nothing outside the adapter knows which vendor we use, so switching
 from free IEX to paid SIP is a config change.
 
+**History vs live (as built).** Alpaca's free plan streams IEX only, but it may *query* SIP history for
+anything older than 15 minutes. So the Alpaca adapter has two settings: `VT_ALPACA_FEED` (live stream and
+snapshots, default `iex`) and `VT_ALPACA_HISTORY_FEED` (bars for backtests, charts and bot warm-up,
+default `sip`). A history request is split: bars that ended more than 16 minutes ago come from SIP, the
+rest from the live feed, so a bar is never stored half-built from delayed data. If Alpaca answers 403 to
+SIP, the adapter switches history to the live feed for good and logs it. The backtest cache keeps SIP
+history apart from IEX history (`bars/alpaca-sip/...` vs `bars/alpaca/...`). SIP daily bars start in
+2016; IEX's start in mid-2020. A consequence for backtest-vs-live checks on stocks: live bots trade on
+IEX prices while the replay uses SIP bars, which typically differ by a basis point or two.
+
 **Fan-out:** we connect to each provider **once** and redistribute internally (via Redis pub/sub or similar)
 to the UI, the fill simulator and all bots. Most vendors limit concurrent connections and subscriptions.
 
