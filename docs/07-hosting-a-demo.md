@@ -57,6 +57,49 @@ Upgrading from a self-hosted install: the migration adds the user tables, and on
 `voidtrader users bootstrap` creates the admin and gives it every existing account,
 strategy, backtest and watchlist.
 
+## Deploying automatically on every push
+
+`deploy/autodeploy.sh` keeps the server on the latest `demo` commit. The server pulls,
+GitHub never connects in: nothing to open in your firewall, and no server credentials
+stored on GitHub (a self-hosted Actions runner would be the alternative, but on a public
+repo anyone's pull request could run code on it).
+
+Every 2 minutes it fetches the `demo` branch. When it has moved on, it:
+
+1. waits until GitHub CI has finished on the new commit, and skips commits whose CI failed;
+2. checks the commit out and runs `docker compose ... up --build -d` (if the build fails,
+   the running version is left alone);
+3. waits up to 5 minutes for the backend to report healthy; if it doesn't, it goes back to
+   the previous commit, rebuilds, and never tries the failed commit again.
+
+Set it up once on the server, from the checkout the demo runs in:
+
+```sh
+sudo apt install -y git curl python3       # usually already there
+deploy/autodeploy.sh --dry-run             # checks git, GitHub and CI; changes nothing
+sudo deploy/install-autodeploy.sh          # or: ... install-autodeploy.sh 5  (minutes)
+journalctl -u voidtrader-deploy -f         # watch it
+```
+
+Settings live in `/etc/default/voidtrader-deploy`:
+
+* `VT_DEPLOY_BRANCH`: the branch to follow, `demo` by default.
+* `VT_DEPLOY_REQUIRE_CI`: set to `false` to deploy without waiting for CI.
+* `VT_DEPLOY_HEALTH_TIMEOUT`: how long to wait for a healthy backend, in seconds.
+* `VT_DEPLOY_GITHUB_TOKEN`: only needed for a private repo. Use a fine-grained token with
+  read-only *Contents* and *Checks* on this one repo.
+
+Things to know:
+
+* **Don't edit tracked files on the server.** The script refuses to deploy over local
+  changes. `.env` is not tracked, so it is safe to edit.
+* **To retry a commit that failed,** delete its line from `.deploy/failed`.
+* **Rolling back undoes the code but not database migrations.** The migrations so far only
+  add tables and columns, so older code runs fine on a newer database. Still, read a release
+  that changes the schema before pushing it.
+* **Anyone who can push to `demo` can run code on the server.** Protect the branch on
+  GitHub (Settings → Branches) if anyone else has write access.
+
 ## Why custom strategy code is off by default
 
 A strategy is real Python that runs on your server. Live bots run as an unprivileged user

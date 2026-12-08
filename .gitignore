@@ -32,3 +32,6 @@ data/
 Thumbs.db
 .vscode/
 .idea/
+
+# auto-deploy state on the server
+.deploy/
