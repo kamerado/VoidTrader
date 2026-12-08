@@ -25,6 +25,29 @@ class Settings(BaseSettings):
     # Set to an empty string to disable Redis (e.g. tests).
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:8080"]
+
+    # Users and sign-in
+    #: The primary admin, created on first start. With no password set, a random one is
+    #: printed to the log once; change it with ``voidtrader users set-password``.
+    admin_username: str = "admin"
+    admin_password: SecretStr | None = None
+    #: Accept VT_API_KEY (as the primary admin) on the API. Turn off on a public server
+    #: once you sign in with a password.
+    allow_api_key_auth: bool = True
+    #: Session cookies only over HTTPS. Default: on in prod.
+    cookie_secure: bool | None = None
+    #: Header your proxy puts the visitor's address in, e.g. "CF-Connecting-IP" behind
+    #: Cloudflare. Empty: the connecting address (after X-Forwarded-For handling).
+    client_ip_header: str = ""
+    #: The site's public address, e.g. "https://demo.example.com". When set, requests that
+    #: change something (and stream connections) must come from a page on it.
+    public_origin: str = ""
+    #: Interactive API docs at /api/v1/docs.
+    docs_enabled: bool = True
+    #: API requests per user per minute (and per address for sign-in pages, divided by 60).
+    rate_limit_per_minute: int = 600
+    #: Live-data stream connections per user at once.
+    ws_max_per_user: int = 4
     #: Local files: cached historical bars for backtests (data/bars/...), reports.
     data_dir: Path = Path("data")
     #: Backtests from the UI run in their own process ("process"); "inline" is for tests.
@@ -117,6 +140,10 @@ class Settings(BaseSettings):
     market_extra_closures: str = ""
 
     @property
+    def secure_cookies(self) -> bool:
+        return self.env == "prod" if self.cookie_secure is None else self.cookie_secure
+
+    @property
     def extra_closure_dates(self) -> list[date]:
         return [
             date.fromisoformat(d.strip())
@@ -131,6 +158,9 @@ class Settings(BaseSettings):
             raise ValueError("VT_API_KEY must be set to a strong random value in prod")
         if not key:
             raise ValueError("VT_API_KEY must not be empty")
+        pw = self.admin_password.get_secret_value() if self.admin_password else ""
+        if self.env == "prod" and pw and len(pw) < 12:
+            raise ValueError("VT_ADMIN_PASSWORD must be at least 12 characters in prod")
         return self
 
 

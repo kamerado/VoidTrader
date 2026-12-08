@@ -2,7 +2,7 @@
 // turn alerts (TradingView …) into orders.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { broker, type AccountType } from "../api";
 import { accountKeys } from "../account";
 import {
@@ -25,6 +25,7 @@ import {
   type WebhookEvent,
   type WebhookInfo,
 } from "../connect";
+import { Modal } from "../components/Modal";
 import { describeGuardrail, since } from "../livebots";
 import { useToast } from "../toast";
 
@@ -66,36 +67,6 @@ function Snippet({ title, code }: { title: string; code: string }) {
         <Copy text={code} />
       </div>
       <pre>{code}</pre>
-    </div>
-  );
-}
-
-function Modal({
-  title,
-  onClose,
-  children,
-}: {
-  title: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const titleId = useId();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <header className="panel-head">
-          <h2 id={titleId}>{title}</h2>
-          <button className="btn-ghost" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
-        </header>
-        {children}
-      </div>
     </div>
   );
 }

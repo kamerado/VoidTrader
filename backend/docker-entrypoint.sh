@@ -10,6 +10,7 @@ case "$role" in
   api)
     alembic upgrade head
     voidtrader seed --if-empty
+    voidtrader users bootstrap
     voidtrader assets
     exec uvicorn voidtrader.api.app:create_app --factory \
         --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'

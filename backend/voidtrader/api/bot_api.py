@@ -33,6 +33,7 @@ from sqlalchemy import select
 
 from voidtrader.api.deps import SessionDep
 from voidtrader.api.routes_broker import group_members
+from voidtrader.auth.service import owner_active
 from voidtrader.backtest.data import BarCache, DataUnavailable
 from voidtrader.bots.service import cancel_open_orders
 from voidtrader.broker import accounts as acct_svc
@@ -144,6 +145,9 @@ async def authenticate(session: SessionDep, key_id: str | None, secret: str | No
     ).scalar_one_or_none()
     if k is None or not keys.matches(secret, k.secret_hash):
         raise AlpacaError(401, 40110000, "invalid API key or secret")
+    acct = await session.get(Account, k.account_id)
+    if acct is not None and not await owner_active(session, acct.owner_id):
+        raise AlpacaError(403, 40310000, "the account that owns this key is disabled")
     return k
 
 

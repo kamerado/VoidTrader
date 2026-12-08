@@ -50,12 +50,6 @@ async def health(request: Request, response: Response, session: SessionDep) -> H
     )
 
 
-@protected.get("/auth/check", tags=["system"])
-async def auth_check() -> dict[str, bool]:
-    """Lets the UI verify an API key."""
-    return {"ok": True}
-
-
 @protected.get("/exchanges", response_model=list[ExchangeOut], tags=["reference data"])
 async def list_exchanges(session: SessionDep) -> list[ExchangeOut]:
     return [ExchangeOut.model_validate(e) for e in await service.list_exchanges(session)]

@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import JSON, Enum, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
+import voidtrader.auth.models  # noqa: F401  (the users table, for owner_id)
 from voidtrader.core.ids import new_id
 from voidtrader.db import Base, TimestampMixin, UTCDateTime, utcnow
 
@@ -31,6 +32,10 @@ class StrategyCode(TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String(80))
     code: Mapped[str] = mapped_column(Text)
+    #: The user it belongs to (None: the primary admin's; see voidtrader.auth.models).
+    owner_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
 
 
 class BacktestRun(Base):
@@ -79,3 +84,7 @@ class BacktestRun(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    #: The user it belongs to (None: the primary admin's; see voidtrader.auth.models).
+    owner_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )

@@ -12,6 +12,7 @@ import {
 } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ApiError } from "../api";
+import { useMaybeAuth } from "../auth";
 import { RunLiveDialog } from "../components/RunLiveDialog";
 import {
   botKeys,
@@ -278,8 +279,12 @@ function Workspace({
     return out;
   }, [info.error, lastFailed, shownError]);
 
+  // Only a hint: the server refuses custom code from users who may not write it.
+  const auth = useMaybeAuth();
+  const canCode = auth ? (auth.user?.can_run_code ?? false) : true;
   const save = useMutation({
-    mutationFn: () => bots.updateStrategy(strategy.id, { name: name.trim(), code }),
+    mutationFn: () =>
+      bots.updateStrategy(strategy.id, canCode ? { name: name.trim(), code } : { name: name.trim() }),
     onSuccess: (s) => {
       qc.setQueryData(botKeys.strategy(s.id), s);
       void qc.invalidateQueries({ queryKey: botKeys.strategies });
@@ -413,6 +418,12 @@ function Workspace({
             )}
           </div>
         )}
+        {!canCode && (
+          <p className="editor-problem code-locked">
+            This server runs strategies from the built-in library only: the code is read-only, but
+            you can change its parameters below. Ask the admin if you need to write your own.
+          </p>
+        )}
         <Suspense fallback={<div className="code-editor muted pad">Loading editor…</div>}>
           <CodeEditor
             value={code}
@@ -420,6 +431,7 @@ function Workspace({
             onSave={doSave}
             markers={markers}
             revealLine={shownError}
+            readOnly={!canCode}
           />
         </Suspense>
       </section>

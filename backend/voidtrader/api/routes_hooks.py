@@ -9,7 +9,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
-from voidtrader.api.deps import SessionDep
+from voidtrader.api.deps import SessionDep, client_ip
+from voidtrader.auth.service import owner_active
+from voidtrader.broker.models import Account
 from voidtrader.connect import keys
 from voidtrader.connect.models import Webhook
 from voidtrader.connect.ratelimit import RateLimiter
@@ -38,7 +40,7 @@ def _reply(outcome: Outcome) -> JSONResponse:
 
 @router.post("/hooks/{token}", include_in_schema=False)
 async def receive(token: str, request: Request, session: SessionDep) -> JSONResponse:
-    client = request.client.host if request.client else "?"
+    client = client_ip(request)
     hook = None
     if 16 <= len(token) <= 64:
         hook = (
@@ -53,7 +55,12 @@ async def receive(token: str, request: Request, session: SessionDep) -> JSONResp
     body = await request.body()
     payload = body[:MAX_BODY].decode("utf-8", "replace")
     now: datetime = request.app.state.clock.now()
-    if not hook.enabled:
+    acct = await session.get(Account, hook.account_id)
+    if acct is not None and not await owner_active(session, acct.owner_id):
+        outcome = Outcome(
+            "ignored", "the account that owns this webhook is disabled", http_status=403
+        )
+    elif not hook.enabled:
         outcome = Outcome("ignored", "the webhook is paused", http_status=409)
     elif _limiter.hit(hook.id) is not None:
         outcome = Outcome(

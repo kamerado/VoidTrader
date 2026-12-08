@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { NavLink, Outlet } from "react-router";
+import { Link, NavLink, Outlet } from "react-router";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { SOURCE_LABEL } from "../format";
 import { useFeedStatuses, useStreamState } from "../hooks";
 import { stream } from "../stream";
 import { AccountProvider, useAccount } from "../account";
+import { SiteNotice } from "../pages/LoginPage";
 import { liveSummary, money, useLivePositions } from "./AccountPanel";
 
 const NAV = [
@@ -79,13 +80,15 @@ function HealthDot() {
 }
 
 export function Layout() {
-  const { apiKey, logout } = useAuth();
+  const { user, logout } = useAuth();
+  const userId = user?.id;
 
   useEffect(() => {
-    if (!apiKey) return;
-    stream.start(apiKey);
+    if (!userId) return;
+    stream.start(userId);
     return () => stream.stop();
-  }, [apiKey]);
+  }, [userId]);
+  const nav = user?.is_admin ? [...NAV, { to: "/admin", label: "Admin" }] : NAV;
 
   return (
     <AccountProvider>
@@ -97,7 +100,7 @@ export function Layout() {
             <span className="badge">PAPER</span>
           </div>
           <nav className="nav">
-            {NAV.map((n) => (
+            {nav.map((n) => (
               <NavLink
                 key={n.to}
                 to={n.to}
@@ -113,11 +116,15 @@ export function Layout() {
               <FeedBadges />
             </span>
             <HealthDot />
-            <button className="btn-ghost" onClick={logout}>
+            <Link className="btn-ghost user-link" to="/profile" title="Profile and password">
+              {user?.display_name || user?.username}
+            </Link>
+            <button className="btn-ghost" onClick={() => void logout()}>
               Sign out
             </button>
           </div>
         </header>
+        <SiteNotice />
         <main className="content">
           <Outlet />
         </main>

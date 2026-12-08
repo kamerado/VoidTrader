@@ -29,9 +29,28 @@ export interface Health {
   checks: Record<string, "ok" | "error" | "disabled">;
 }
 
+export interface Me {
+  id: string;
+  username: string;
+  display_name: string | null;
+  role: "admin" | "user";
+  is_admin: boolean;
+  /** May write custom strategy code (otherwise: the built-in library only). */
+  can_run_code: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface AuthConfig {
+  signup_enabled: boolean;
+  signup_requires_approval: boolean;
+  site_notice: string;
+  password_min_length: number;
+}
+
 export const API_BASE = "/api/v1";
-const KEY_STORAGE = "voidtrader.apiKey";
 export const LOGOUT_EVENT = "voidtrader:logout";
+const CSRF_COOKIE = "vt_csrf";
 
 export class ApiError extends Error {
   constructor(
@@ -43,25 +62,15 @@ export class ApiError extends Error {
   }
 }
 
-export function getStoredApiKey(): string | null {
-  try {
-    return localStorage.getItem(KEY_STORAGE);
-  } catch {
-    return null;
-  }
-}
-
-export function storeApiKey(key: string | null): void {
-  try {
-    if (key) localStorage.setItem(KEY_STORAGE, key);
-    else localStorage.removeItem(KEY_STORAGE);
-  } catch {
-    // storage unavailable (private mode); the key just won't persist
-  }
+/** The CSRF token the backend set at sign-in; echoed in a header on every change. */
+function csrfToken(): string | null {
+  const m = document.cookie.match(new RegExp(`(?:^|; )${CSRF_COOKIE}=([^;]*)`));
+  return m?.[1] ? decodeURIComponent(m[1]) : null;
 }
 
 interface FetchOptions {
-  apiKey?: string | null;
+  /** A request that works signed out (a 401 doesn't sign the page out). */
+  anonymous?: boolean;
   params?: Record<string, string | number | boolean | undefined | null>;
   signal?: AbortSignal;
   method?: "GET" | "POST" | "PATCH" | "DELETE";
@@ -73,11 +82,14 @@ export async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promis
   for (const [k, v] of Object.entries(opts.params ?? {})) {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
   }
-  const key = opts.apiKey === undefined ? getStoredApiKey() : opts.apiKey;
-  const headers: Record<string, string> = key ? { "X-API-Key": key } : {};
+  const method = opts.method ?? "GET";
+  const headers: Record<string, string> = {};
+  const csrf = method === "GET" ? null : csrfToken();
+  if (csrf) headers["X-CSRF-Token"] = csrf;
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(url, {
-    method: opts.method ?? "GET",
+    method,
+    credentials: "same-origin",
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     signal: opts.signal,
@@ -90,7 +102,7 @@ export async function apiFetch<T>(path: string, opts: FetchOptions = {}): Promis
     } catch {
       // non-JSON error body
     }
-    if (res.status === 401 && opts.apiKey === undefined) {
+    if (res.status === 401 && !opts.anonymous) {
       window.dispatchEvent(new Event(LOGOUT_EVENT));
     }
     throw new ApiError(res.status, detail);
@@ -167,8 +179,25 @@ export interface Watchlist {
 }
 
 export const api = {
-  health: (signal?: AbortSignal) => apiFetch<Health>("/health", { apiKey: null, signal }),
-  checkKey: (apiKey: string) => apiFetch<{ ok: boolean }>("/auth/check", { apiKey }),
+  health: (signal?: AbortSignal) => apiFetch<Health>("/health", { anonymous: true, signal }),
+  authConfig: () => apiFetch<AuthConfig>("/auth/config", { anonymous: true }),
+  me: () => apiFetch<Me>("/auth/me", { anonymous: true }),
+  login: (username: string, password: string) =>
+    apiFetch<Me>("/auth/login", {
+      method: "POST",
+      anonymous: true,
+      body: { username, password },
+    }),
+  signup: (username: string, password: string, display_name?: string) =>
+    apiFetch<Me>("/auth/signup", {
+      method: "POST",
+      anonymous: true,
+      body: { username, password, display_name: display_name || null },
+    }),
+  logout: () => apiFetch<void>("/auth/logout", { method: "POST", anonymous: true }),
+  changePassword: (current_password: string, new_password: string) =>
+    apiFetch<void>("/auth/password", { method: "POST", body: { current_password, new_password } }),
+  logoutEverywhere: () => apiFetch<void>("/auth/logout-everywhere", { method: "POST" }),
   searchInstruments: (
     query: { q?: string; asset_class?: AssetClass | ""; limit?: number },
     signal?: AbortSignal,

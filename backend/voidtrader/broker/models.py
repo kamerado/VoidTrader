@@ -20,6 +20,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
+import voidtrader.auth.models  # noqa: F401  (the users table, for owner_id)
 from voidtrader.core.ids import new_id
 from voidtrader.db import Base, DecimalType, TimestampMixin, UTCDateTime, utcnow
 from voidtrader.refdata.models import Instrument
@@ -155,6 +156,10 @@ class Account(TimestampMixin, Base):
     base_currency: Mapped[str] = mapped_column(String(10), default="USD")
     starting_balance: Mapped[Decimal] = mapped_column(DecimalType())
     settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    #: The user it belongs to (None: the primary admin's; see voidtrader.auth.models).
+    owner_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
 
 
 class LedgerEntry(Base):

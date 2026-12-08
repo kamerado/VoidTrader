@@ -21,6 +21,8 @@ export interface CodeEditorProps {
   markers?: EditorMarker[];
   /** Line to scroll to and highlight (e.g. where a run failed). */
   revealLine?: number | null;
+  /** View only (users who may not write their own code). */
+  readOnly?: boolean;
 }
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -221,6 +223,7 @@ export default function CodeEditor({
   onSave,
   markers,
   revealLine,
+  readOnly = false,
 }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -246,6 +249,7 @@ export default function CodeEditor({
       scrollBeyondLastLine: false,
       renderLineHighlight: "line",
       fixedOverflowWidgets: true,
+      readOnly,
     });
     editor.current = ed;
     decorations.current = ed.createDecorationsCollection();
@@ -260,6 +264,10 @@ export default function CodeEditor({
     // The editor is created once; later value changes go through the effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    editor.current?.updateOptions({ readOnly });
+  }, [readOnly]);
 
   // Outside changes (another strategy loaded, a template applied) replace the text.
   useEffect(() => {

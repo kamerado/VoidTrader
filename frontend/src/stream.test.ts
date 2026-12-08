@@ -23,7 +23,7 @@ describe("StreamClient", () => {
     const ws = FakeSocket.instances[0]!;
     expect(ws.url).toMatch(/\/api\/v1\/stream$/);
     ws.open();
-    expect(ws.sent).toEqual([{ action: "auth", key: "key" }]);
+    expect(ws.sent).toEqual([{ action: "auth" }]); // the session cookie signs it in
     ws.receive({ type: "auth", ok: true });
     expect(ws.sent.at(-1)).toEqual({ action: "subscribe", instruments: ["a"] });
     expect(c.state).toBe("open");

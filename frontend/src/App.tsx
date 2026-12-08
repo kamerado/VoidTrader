@@ -9,20 +9,24 @@ import { ConnectPage } from "./pages/ConnectPage";
 import { LiveBotPage } from "./pages/LiveBotPage";
 import { ConsistencyPage } from "./pages/ConsistencyPage";
 import { LiveBotsPage } from "./pages/LiveBotsPage";
+import { AdminPage } from "./pages/AdminPage";
 import { LoginPage } from "./pages/LoginPage";
+import { ProfilePage } from "./pages/ProfilePage";
 import { MarketsPage } from "./pages/MarketsPage";
 import { PortfolioPage } from "./pages/PortfolioPage";
 import { TradePage } from "./pages/TradePage";
 
 function RequireAuth({ children }: { children: ReactNode }) {
-  const { apiKey } = useAuth();
-  return apiKey ? children : <Navigate to="/login" replace />;
+  const { user } = useAuth();
+  if (user === undefined) return <div className="login muted">Loading…</div>;
+  return user ? children : <Navigate to="/login" replace />;
 }
 
 export function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/signup" element={<LoginPage />} />
       <Route
         element={
           <RequireAuth>
@@ -43,6 +47,8 @@ export function App() {
         <Route path="/live/:botId" element={<LiveBotPage />} />
         <Route path="/live/:botId/checks/:runId" element={<ConsistencyPage />} />
         <Route path="/connect" element={<ConnectPage />} />
+        <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/admin" element={<AdminPage />} />
         <Route path="*" element={<Navigate to="/trade" replace />} />
       </Route>
     </Routes>

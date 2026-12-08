@@ -5,6 +5,8 @@ from collections.abc import Sequence
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from voidtrader.auth.models import User
+from voidtrader.auth.service import owned, owns
 from voidtrader.refdata.models import Instrument, InstrumentStatus
 from voidtrader.watchlists.models import Watchlist, WatchlistItem
 
@@ -22,18 +24,29 @@ class WatchlistError(ValueError):
     pass
 
 
-async def list_watchlists(session: AsyncSession) -> Sequence[Watchlist]:
-    stmt = select(Watchlist).order_by(Watchlist.position, Watchlist.created_at)
+async def list_watchlists(session: AsyncSession, user: User) -> Sequence[Watchlist]:
+    stmt = (
+        select(Watchlist)
+        .where(owned(Watchlist.owner_id, user))
+        .order_by(Watchlist.position, Watchlist.created_at)
+    )
     return (await session.execute(stmt)).scalars().all()
 
 
-async def get_watchlist(session: AsyncSession, watchlist_id: str) -> Watchlist | None:
-    return await session.get(Watchlist, watchlist_id)
+async def get_watchlist(session: AsyncSession, watchlist_id: str, user: User) -> Watchlist | None:
+    wl = await session.get(Watchlist, watchlist_id)
+    return wl if wl is not None and owns(wl.owner_id, user) else None
 
 
-async def create_watchlist(session: AsyncSession, name: str) -> Watchlist:
-    count = (await session.execute(select(func.count()).select_from(Watchlist))).scalar_one()
-    wl = Watchlist(name=name.strip()[:64] or "Watchlist", position=int(count), items=[])
+async def create_watchlist(session: AsyncSession, name: str, user: User) -> Watchlist:
+    count = (
+        await session.execute(
+            select(func.count()).select_from(Watchlist).where(owned(Watchlist.owner_id, user))
+        )
+    ).scalar_one()
+    wl = Watchlist(
+        name=name.strip()[:64] or "Watchlist", position=int(count), items=[], owner_id=user.id
+    )
     session.add(wl)
     await session.commit()
     return wl
@@ -73,7 +86,11 @@ async def ensure_default_watchlist(session: AsyncSession) -> None:
     """Create a starter watchlist on a fresh install."""
     if (await session.execute(select(func.count()).select_from(Watchlist))).scalar_one():
         return
-    wl = Watchlist(name="Main", position=0, items=[])
+    await create_default_watchlist(session, None)
+
+
+async def create_default_watchlist(session: AsyncSession, owner_id: str | None) -> None:
+    wl = Watchlist(name="Main", position=0, items=[], owner_id=owner_id)
     for pos, (symbol, exchange) in enumerate(DEFAULT_SYMBOLS):
         inst = (
             await session.execute(

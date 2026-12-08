@@ -12,7 +12,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
-from voidtrader.api.deps import SessionDep, require_api_key
+from voidtrader.api.deps import CurrentUser, SessionDep, require_api_key
+from voidtrader.auth import service as auth
+from voidtrader.auth.models import User
 from voidtrader.backtest.introspect import ParamInfo, inspect_code
 from voidtrader.backtest.models import BacktestRun, RunStatus, StrategyCode
 from voidtrader.backtest.optimize import (
@@ -154,16 +156,16 @@ def _runner(request: Request) -> BacktestRunner:
     return runner
 
 
-async def _strategy(session: SessionDep, strategy_id: str) -> StrategyCode:
+async def _strategy(session: SessionDep, strategy_id: str, user: User) -> StrategyCode:
     s = await session.get(StrategyCode, strategy_id)
-    if s is None:
+    if s is None or not auth.owns(s.owner_id, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "strategy not found")
     return s
 
 
-async def _run(session: SessionDep, run_id: str) -> BacktestRun:
+async def _run(session: SessionDep, run_id: str, user: User) -> BacktestRun:
     r = await session.get(BacktestRun, run_id)
-    if r is None:
+    if r is None or not auth.owns(r.owner_id, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "backtest not found")
     return r
 
@@ -171,6 +173,20 @@ async def _run(session: SessionDep, run_id: str) -> BacktestRun:
 def _benchmark(raw: str) -> str:
     b = raw.strip()
     return b.upper() if b.lower() not in ("", "auto", "none") else (b.lower() or "auto")
+
+
+def _code_ok(user: User, code: str) -> None:
+    try:
+        auth.check_code(user, code)
+    except auth.CodeNotAllowed as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+
+
+async def _quota(session: SessionDep, user: User, what: str) -> None:
+    try:
+        await auth.check_quota(session, user, what)
+    except auth.QuotaExceeded as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
 
 
 def _out(s: StrategyCode) -> StrategyOut:
@@ -240,32 +256,39 @@ async def inspect_strategy(body: InspectIn) -> dict[str, Any]:
 
 
 @router.get("/strategies", response_model=list[StrategyListItem])
-async def list_strategies(session: SessionDep) -> list[StrategyCode]:
-    stmt = select(StrategyCode).order_by(StrategyCode.updated_at.desc())
+async def list_strategies(session: SessionDep, user: CurrentUser) -> list[StrategyCode]:
+    stmt = (
+        select(StrategyCode)
+        .where(auth.owned(StrategyCode.owner_id, user))
+        .order_by(StrategyCode.updated_at.desc())
+    )
     return list((await session.execute(stmt)).scalars())
 
 
 @router.post("/strategies", response_model=StrategyOut, status_code=status.HTTP_201_CREATED)
-async def create_strategy(body: StrategyIn, session: SessionDep) -> StrategyOut:
-    s = StrategyCode(name=body.name.strip(), code=body.code)
+async def create_strategy(body: StrategyIn, session: SessionDep, user: CurrentUser) -> StrategyOut:
+    _code_ok(user, body.code)
+    await _quota(session, user, "strategies")
+    s = StrategyCode(name=body.name.strip(), code=body.code, owner_id=user.id)
     session.add(s)
     await session.commit()
     return _out(s)
 
 
 @router.get("/strategies/{strategy_id}", response_model=StrategyOut)
-async def get_strategy(strategy_id: str, session: SessionDep) -> StrategyOut:
-    return _out(await _strategy(session, strategy_id))
+async def get_strategy(strategy_id: str, session: SessionDep, user: CurrentUser) -> StrategyOut:
+    return _out(await _strategy(session, strategy_id, user))
 
 
 @router.patch("/strategies/{strategy_id}", response_model=StrategyOut)
 async def update_strategy(
-    strategy_id: str, body: StrategyPatch, session: SessionDep
+    strategy_id: str, body: StrategyPatch, session: SessionDep, user: CurrentUser
 ) -> StrategyOut:
-    s = await _strategy(session, strategy_id)
+    s = await _strategy(session, strategy_id, user)
     if body.name is not None:
         s.name = body.name.strip()
     if body.code is not None:
+        _code_ok(user, body.code)
         s.code = body.code
     await session.commit()
     await session.refresh(s)
@@ -273,9 +296,9 @@ async def update_strategy(
 
 
 @router.delete("/strategies/{strategy_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_strategy(strategy_id: str, session: SessionDep) -> Response:
+async def delete_strategy(strategy_id: str, session: SessionDep, user: CurrentUser) -> Response:
     """Delete the code. Its backtests stay (each keeps a copy of the code it ran)."""
-    await session.delete(await _strategy(session, strategy_id))
+    await session.delete(await _strategy(session, strategy_id, user))
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -286,12 +309,14 @@ async def delete_strategy(strategy_id: str, session: SessionDep) -> Response:
 @router.get("/backtests", response_model=list[RunOut])
 async def list_backtests(
     session: SessionDep,
+    user: CurrentUser,
     strategy_id: str | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[BacktestRun]:
     stmt = (
         select(BacktestRun)
         .where(BacktestRun.kind != "replay")  # consistency checks are listed with their bot
+        .where(auth.owned(BacktestRun.owner_id, user))
         .order_by(BacktestRun.created_at.desc())
         .limit(limit)
     )
@@ -324,10 +349,12 @@ def _cast_value(name: str, typ: str, v: Any) -> Any:
 
 
 async def _prepare(
-    body: BacktestIn, session: SessionDep
+    body: BacktestIn, session: SessionDep, user: User
 ) -> tuple[StrategyCode, str, dict[str, ParamInfo]]:
     """Check the strategy compiles and the parameters exist; pick the class."""
-    strat = await _strategy(session, body.strategy_id)
+    strat = await _strategy(session, body.strategy_id, user)
+    _code_ok(user, strat.code)
+    await _quota(session, user, "queued or running backtests")
     info = inspect_code(strat.code)
     if info.error is not None and not info.classes:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, info.error.message)
@@ -375,9 +402,11 @@ async def _queue(run: BacktestRun, request: Request, session: SessionDep) -> Bac
 
 
 @router.post("/backtests", response_model=RunDetail, status_code=status.HTTP_201_CREATED)
-async def create_backtest(body: BacktestIn, request: Request, session: SessionDep) -> BacktestRun:
+async def create_backtest(
+    body: BacktestIn, request: Request, session: SessionDep, user: CurrentUser
+) -> BacktestRun:
     _runner(request)
-    strat, class_name, _ = await _prepare(body, session)
+    strat, class_name, _ = await _prepare(body, session, user)
     run = BacktestRun(
         strategy_id=strat.id,
         strategy_name=strat.name,
@@ -386,18 +415,19 @@ async def create_backtest(body: BacktestIn, request: Request, session: SessionDe
         params=body.params,
         settings=_run_settings(body),
         status=RunStatus.QUEUED,
+        owner_id=user.id,
     )
     return await _queue(run, request, session)
 
 
 @router.post("/optimizations", response_model=RunDetail, status_code=status.HTTP_201_CREATED)
 async def create_optimization(
-    body: OptimizeIn, request: Request, session: SessionDep
+    body: OptimizeIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> BacktestRun:
     """Backtest every combination of the given parameter values (or a random sample of
     them), optionally walk-forward. One run in the list; its report ranks the results."""
     _runner(request)
-    strat, class_name, declared = await _prepare(body, session)
+    strat, class_name, declared = await _prepare(body, session, user)
     space: dict[str, list[Any]] = {}
     for name, values in body.space.items():
         if name not in declared:
@@ -439,18 +469,21 @@ async def create_optimization(
         settings=_run_settings(body),
         spec=spec.to_dict(),
         status=RunStatus.QUEUED,
+        owner_id=user.id,
     )
     return await _queue(run, request, session)
 
 
 @router.get("/backtests/{run_id}", response_model=RunDetail)
-async def get_backtest(run_id: str, session: SessionDep) -> BacktestRun:
-    return await _run(session, run_id)
+async def get_backtest(run_id: str, session: SessionDep, user: CurrentUser) -> BacktestRun:
+    return await _run(session, run_id, user)
 
 
 @router.get("/backtests/{run_id}/report")
-async def get_report(run_id: str, request: Request, session: SessionDep) -> FileResponse:
-    run = await _run(session, run_id)
+async def get_report(
+    run_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> FileResponse:
+    run = await _run(session, run_id, user)
     path = report_path(request.app.state.settings.data_dir, run.id)
     if run.status is not RunStatus.DONE or not path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "this backtest has no report")
@@ -458,17 +491,22 @@ async def get_report(run_id: str, request: Request, session: SessionDep) -> File
 
 
 @router.post("/backtests/{run_id}/cancel", response_model=RunOut)
-async def cancel_backtest(run_id: str, request: Request, session: SessionDep) -> BacktestRun:
-    await _run(session, run_id)
+async def cancel_backtest(
+    run_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> BacktestRun:
+    await _run(session, run_id, user)
     if not await _runner(request).cancel(run_id):
         raise HTTPException(status.HTTP_409_CONFLICT, "this backtest has already finished")
-    session.expire_all()
-    return await _run(session, run_id)
+    run = await _run(session, run_id, user)
+    await session.refresh(run)  # the runner changed it in another session
+    return run
 
 
 @router.delete("/backtests/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_backtest(run_id: str, request: Request, session: SessionDep) -> Response:
-    run = await _run(session, run_id)
+async def delete_backtest(
+    run_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> Response:
+    run = await _run(session, run_id, user)
     if not run.status.finished:
         await _runner(request).cancel(run_id)
     report_path(request.app.state.settings.data_dir, run.id).unlink(missing_ok=True)

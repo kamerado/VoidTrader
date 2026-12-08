@@ -14,8 +14,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from voidtrader.api.deps import SessionDep, require_api_key
+from voidtrader.api.deps import CurrentUser, SessionDep, require_api_key
 from voidtrader.api.routes_bots import NewAccountIn
+from voidtrader.auth import service as auth
+from voidtrader.auth.models import User
 from voidtrader.bots.guardrails import GuardrailError
 from voidtrader.broker import accounts as acct_svc
 from voidtrader.broker.models import Account
@@ -89,23 +91,44 @@ async def _target_account(
     account_id: str | None,
     new: NewAccountIn | None,
     default_name: str,
+    user: User,
 ) -> Account:
     if (account_id is None) == (new is None):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "give account_id or new_account")
     if account_id is not None:
         acct = await session.get(Account, account_id)
-        if acct is None:
+        if acct is None or not auth.owns(acct.owner_id, user):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "account not found")
         return acct
     assert new is not None
+    await _quota(session, user, "accounts")
     now: datetime = request.app.state.clock.now()
     return await acct_svc.create_account(
-        session, new.name or default_name, Decimal(str(new.cash)), now, type_=new.type
+        session,
+        new.name or default_name,
+        Decimal(str(new.cash)),
+        now,
+        type_=new.type,
+        owner_id=user.id,
     )
 
 
-async def _names(session: SessionDep) -> dict[str, str]:
-    return {a.id: a.name for a in await acct_svc.list_accounts(session)}
+async def _quota(session: SessionDep, user: User, what: str) -> None:
+    try:
+        await auth.check_quota(session, user, what)
+    except auth.QuotaExceeded as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+
+
+async def _names(session: SessionDep, user: User) -> dict[str, str]:
+    return {a.id: a.name for a in await acct_svc.list_accounts(session, user)}
+
+
+async def _key(session: SessionDep, key_id: str, user: User) -> ApiKey:
+    k = await session.get(ApiKey, key_id)
+    if k is None or not await auth.owns_account(session, user, k.account_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "API key not found")
+    return k
 
 
 def _key_out(k: ApiKey, names: dict[str, str], secret: str | None = None) -> dict[str, Any]:
@@ -149,18 +172,25 @@ def _hook_out(h: Webhook, names: dict[str, str], token: str | None = None) -> di
 
 
 @router.get("/api-keys")
-async def list_keys(session: SessionDep) -> list[dict[str, Any]]:
-    names = await _names(session)
-    rows = (await session.execute(select(ApiKey).order_by(ApiKey.created_at))).scalars()
+async def list_keys(session: SessionDep, user: CurrentUser) -> list[dict[str, Any]]:
+    names = await _names(session, user)
+    rows = (
+        await session.execute(
+            select(ApiKey).where(ApiKey.account_id.in_(list(names))).order_by(ApiKey.created_at)
+        )
+    ).scalars()
     return [_key_out(k, names) for k in rows]
 
 
 @router.post("/api-keys", status_code=status.HTTP_201_CREATED)
-async def create_key(body: ApiKeyIn, request: Request, session: SessionDep) -> dict[str, Any]:
+async def create_key(
+    body: ApiKeyIn, request: Request, session: SessionDep, user: CurrentUser
+) -> dict[str, Any]:
     """The response holds the secret. It is not stored and can't be shown again."""
     guard = _guard(body.guardrails)
+    await _quota(session, user, "API keys")
     acct = await _target_account(
-        request, session, body.account_id, body.new_account, f"API: {body.name.strip()}"
+        request, session, body.account_id, body.new_account, f"API: {body.name.strip()}", user
     )
     key_id, secret = keys.new_key_pair()
     k = ApiKey(
@@ -177,10 +207,10 @@ async def create_key(body: ApiKeyIn, request: Request, session: SessionDep) -> d
 
 
 @router.patch("/api-keys/{key_id}")
-async def update_key(key_id: str, body: ApiKeyPatch, session: SessionDep) -> dict[str, Any]:
-    k = await session.get(ApiKey, key_id)
-    if k is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "API key not found")
+async def update_key(
+    key_id: str, body: ApiKeyPatch, session: SessionDep, user: CurrentUser
+) -> dict[str, Any]:
+    k = await _key(session, key_id, user)
     if body.name is not None:
         k.name = body.name.strip()
     if body.permission is not None:
@@ -188,15 +218,13 @@ async def update_key(key_id: str, body: ApiKeyPatch, session: SessionDep) -> dic
     if body.guardrails is not None:
         k.guardrails = _guard(body.guardrails)
     await session.commit()
-    return _key_out(k, await _names(session))
+    return _key_out(k, await _names(session, user))
 
 
 @router.delete("/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_key(key_id: str, session: SessionDep) -> Response:
+async def delete_key(key_id: str, session: SessionDep, user: CurrentUser) -> Response:
     """Revoke: the key stops working at once."""
-    k = await session.get(ApiKey, key_id)
-    if k is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "API key not found")
+    k = await _key(session, key_id, user)
     await session.delete(k)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -205,28 +233,35 @@ async def delete_key(key_id: str, session: SessionDep) -> Response:
 # --------------------------------------------------------------------------- webhooks
 
 
-async def _hook(session: SessionDep, hook_id: str) -> Webhook:
+async def _hook(session: SessionDep, hook_id: str, user: User) -> Webhook:
     h = await session.get(Webhook, hook_id)
-    if h is None:
+    if h is None or not await auth.owns_account(session, user, h.account_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "webhook not found")
     return h
 
 
 @router.get("/webhooks")
-async def list_hooks(session: SessionDep) -> list[dict[str, Any]]:
-    names = await _names(session)
-    rows = (await session.execute(select(Webhook).order_by(Webhook.created_at))).scalars()
+async def list_hooks(session: SessionDep, user: CurrentUser) -> list[dict[str, Any]]:
+    names = await _names(session, user)
+    rows = (
+        await session.execute(
+            select(Webhook).where(Webhook.account_id.in_(list(names))).order_by(Webhook.created_at)
+        )
+    ).scalars()
     return [_hook_out(h, names) for h in rows]
 
 
 @router.post("/webhooks", status_code=status.HTTP_201_CREATED)
-async def create_hook(body: WebhookIn, request: Request, session: SessionDep) -> dict[str, Any]:
+async def create_hook(
+    body: WebhookIn, request: Request, session: SessionDep, user: CurrentUser
+) -> dict[str, Any]:
     """The response holds the URL token. It is not stored and can't be shown again
     (rotate it to get a new one)."""
     guard = _guard(body.guardrails)
     symbols = _symbols(body.symbols)
+    await _quota(session, user, "webhooks")
     acct = await _target_account(
-        request, session, body.account_id, body.new_account, f"Webhook: {body.name.strip()}"
+        request, session, body.account_id, body.new_account, f"Webhook: {body.name.strip()}", user
     )
     token = keys.new_token()
     h = Webhook(
@@ -245,8 +280,10 @@ async def create_hook(body: WebhookIn, request: Request, session: SessionDep) ->
 
 
 @router.patch("/webhooks/{hook_id}")
-async def update_hook(hook_id: str, body: WebhookPatch, session: SessionDep) -> dict[str, Any]:
-    h = await _hook(session, hook_id)
+async def update_hook(
+    hook_id: str, body: WebhookPatch, session: SessionDep, user: CurrentUser
+) -> dict[str, Any]:
+    h = await _hook(session, hook_id, user)
     if body.name is not None:
         h.name = body.name.strip()
     if body.enabled is not None:
@@ -258,22 +295,22 @@ async def update_hook(hook_id: str, body: WebhookPatch, session: SessionDep) -> 
     if body.guardrails is not None:
         h.guardrails = _guard(body.guardrails)
     await session.commit()
-    return _hook_out(h, await _names(session))
+    return _hook_out(h, await _names(session, user))
 
 
 @router.post("/webhooks/{hook_id}/rotate")
-async def rotate_hook(hook_id: str, session: SessionDep) -> dict[str, Any]:
+async def rotate_hook(hook_id: str, session: SessionDep, user: CurrentUser) -> dict[str, Any]:
     """A new URL token; the old URL stops working at once."""
-    h = await _hook(session, hook_id)
+    h = await _hook(session, hook_id, user)
     token = keys.new_token()
     h.token_hash, h.token_hint = keys.hash_secret(token), token[-4:]
     await session.commit()
-    return _hook_out(h, await _names(session), token)
+    return _hook_out(h, await _names(session, user), token)
 
 
 @router.delete("/webhooks/{hook_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_hook(hook_id: str, session: SessionDep) -> Response:
-    h = await _hook(session, hook_id)
+async def delete_hook(hook_id: str, session: SessionDep, user: CurrentUser) -> Response:
+    h = await _hook(session, hook_id, user)
     await session.delete(h)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -281,9 +318,12 @@ async def delete_hook(hook_id: str, session: SessionDep) -> Response:
 
 @router.get("/webhooks/{hook_id}/events")
 async def hook_events(
-    hook_id: str, session: SessionDep, limit: int = Query(default=100, ge=1, le=1000)
+    hook_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+    limit: int = Query(default=100, ge=1, le=1000),
 ) -> list[dict[str, Any]]:
-    await _hook(session, hook_id)
+    await _hook(session, hook_id, user)
     rows = (
         await session.execute(
             select(WebhookEvent)
@@ -307,11 +347,11 @@ async def hook_events(
 
 @router.post("/webhooks/{hook_id}/test")
 async def test_hook(
-    hook_id: str, body: TestSignalIn, request: Request, session: SessionDep
+    hook_id: str, body: TestSignalIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> dict[str, Any]:
     """Run a message exactly as if it had arrived at the webhook URL (orders are real
     paper orders), even while the webhook is paused."""
-    h = await _hook(session, hook_id)
+    h = await _hook(session, hook_id, user)
     now: datetime = request.app.state.clock.now()
     try:
         outcome = await run_signal(

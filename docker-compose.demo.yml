@@ -1,0 +1,82 @@
+# Public demo server: layered on top of docker-compose.yml.
+#
+#   cp .env.demo.example .env      # then fill it in (see docs/07-hosting-a-demo.md)
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build -d
+#
+# Differences from the self-hosted setup:
+#   * only the UI port is published (on 127.0.0.1, for your reverse proxy); the database,
+#     Redis and the API are reachable from inside the Docker network only
+#   * prod mode: secure cookies, required strong secrets, visitor address from Cloudflare
+#   * Redis needs a password; each container gets memory/process limits and can't gain
+#     privileges; logs are rotated
+name: voidtrader
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-demo-env: &demo-env
+  VT_ENV: prod
+  VT_API_KEY: ${VT_API_KEY:?Set VT_API_KEY in .env}
+  VT_DATABASE_URL: postgresql+asyncpg://${VT_POSTGRES_USER:-voidtrader}:${VT_POSTGRES_PASSWORD:?Set VT_POSTGRES_PASSWORD in .env}@db:5432/${VT_POSTGRES_DB:-voidtrader}
+  VT_REDIS_URL: redis://:${VT_REDIS_PASSWORD:?Set VT_REDIS_PASSWORD in .env}@redis:6379/0
+  VT_ADMIN_USERNAME: ${VT_ADMIN_USERNAME:-admin}
+  VT_ADMIN_PASSWORD: ${VT_ADMIN_PASSWORD:-}
+  VT_ALLOW_API_KEY_AUTH: ${VT_ALLOW_API_KEY_AUTH:-false}
+  VT_CLIENT_IP_HEADER: ${VT_CLIENT_IP_HEADER:-CF-Connecting-IP}
+  VT_PUBLIC_ORIGIN: ${VT_PUBLIC_ORIGIN:?Set VT_PUBLIC_ORIGIN in .env, e.g. https://demo.example.com}
+  VT_CORS_ORIGINS: '["${VT_PUBLIC_ORIGIN}"]'
+  VT_DOCS_ENABLED: ${VT_DOCS_ENABLED:-true}
+  VT_BOTS_MAX_RUNNING: ${VT_BOTS_MAX_RUNNING:-10}
+  VT_BACKTEST_MAX_CONCURRENT: ${VT_BACKTEST_MAX_CONCURRENT:-2}
+  VT_OPTIMIZE_WORKERS: ${VT_OPTIMIZE_WORKERS:-2}
+
+services:
+  db:
+    <<: *hardening
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${VT_POSTGRES_PASSWORD:?Set VT_POSTGRES_PASSWORD in .env}
+    mem_limit: 2g
+    pids_limit: 512
+
+  redis:
+    <<: *hardening
+    ports: !reset []
+    command: ["redis-server", "--requirepass", "${VT_REDIS_PASSWORD:?Set VT_REDIS_PASSWORD in .env}", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+    environment:
+      REDIS_PASSWORD: ${VT_REDIS_PASSWORD}
+    mem_limit: 512m
+    pids_limit: 128
+
+  backend:
+    <<: *hardening
+    ports: !reset []
+    environment: *demo-env
+    mem_limit: 3g
+    pids_limit: 512
+
+  marketdata:
+    <<: *hardening
+    environment: *demo-env
+    mem_limit: 1g
+    pids_limit: 256
+
+  bots:
+    <<: *hardening
+    environment: *demo-env
+    mem_limit: 4g
+    pids_limit: 1024
+
+  frontend:
+    <<: *hardening
+    # Your reverse proxy (or cloudflared) connects here. Keep it on 127.0.0.1 unless the
+    # proxy runs on another machine.
+    ports: !override
+      - "${VT_UI_BIND:-127.0.0.1}:${VT_UI_PORT:-8080}:80"
+    mem_limit: 256m
+    pids_limit: 128

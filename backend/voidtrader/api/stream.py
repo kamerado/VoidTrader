@@ -1,7 +1,9 @@
 """WebSocket stream for the UI (and external bots): live quotes, bars and feed status.
 
 Protocol (JSON messages):
-  client → {"action": "auth", "key": "<api key>"}             (must be first, within 10 s)
+  client → {"action": "auth"}                                  (must be first, within 10 s;
+                                                                signed in by the session cookie,
+                                                                or add "key": "<VT_API_KEY>")
   client → {"action": "subscribe", "instruments": [id, ...]}   quotes
   client → {"action": "unsubscribe", "instruments": [id, ...]}
   client → {"action": "subscribe_bars", "instrument_id": id, "timeframe": "1m"}
@@ -13,6 +15,7 @@ Protocol (JSON messages):
   server → {"type": "error", "error": "..."}
 
 The key travels in the first message rather than the URL, so it never lands in logs.
+Only your own accounts can be subscribed to.
 Updates are conflated: within each 100 ms window only the latest message per quote/bar
 is sent.
 """
@@ -30,8 +33,12 @@ import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 from redis.asyncio.client import PubSub
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from voidtrader.api.deps import SESSION_COOKIE, origin_ok
 from voidtrader.api.routes_marketdata import read_statuses
+from voidtrader.auth import service as auth
+from voidtrader.auth.models import User
 from voidtrader.broker.notify import account_channel
 from voidtrader.core.config import Settings
 from voidtrader.marketdata import keys
@@ -48,9 +55,16 @@ CLOSE_UNAUTHORIZED = 4401
 
 
 class StreamSession:
-    def __init__(self, ws: WebSocket, redis: Redis) -> None:
+    def __init__(
+        self,
+        ws: WebSocket,
+        redis: Redis,
+        may_watch: Callable[[str], Awaitable[bool]] | None = None,
+    ) -> None:
         self.ws = ws
         self.redis = redis
+        #: Whether this connection may follow an account (its owner's).
+        self.may_watch = may_watch
         self.pubsub: PubSub = redis.pubsub()
         self.quotes: set[str] = set()
         self.bars: set[tuple[str, Timeframe]] = set()
@@ -134,6 +148,9 @@ class StreamSession:
                 await self._error("invalid account_id")
                 return
             if action == "subscribe_account" and acct not in self.accounts:
+                if self.may_watch is not None and not await self.may_watch(acct):
+                    await self._error("account not found")
+                    return
                 await self.pubsub.subscribe(account_channel(acct))
                 self.accounts.add(acct)
             elif action == "unsubscribe_account" and acct in self.accounts:
@@ -221,24 +238,48 @@ class StreamSession:
                 await self.pubsub.aclose()
 
 
+async def _who(ws: WebSocket, first: Any) -> User | None:
+    """The user this connection signs in as: VT_API_KEY in the message, or the session
+    cookie the browser sent with the connection."""
+    settings: Settings = ws.app.state.settings
+    if not isinstance(first, dict) or first.get("action") != "auth":
+        return None
+    maker: async_sessionmaker[AsyncSession] = ws.app.state.sessionmaker
+    now = ws.app.state.clock.now()
+    key = first.get("key")
+    async with maker() as session:
+        if key is not None:
+            expected = settings.api_key.get_secret_value()
+            if (
+                not settings.allow_api_key_auth
+                or not isinstance(key, str)
+                or not secrets.compare_digest(key.encode(), expected.encode())
+            ):
+                return None
+            pw = settings.admin_password.get_secret_value() if settings.admin_password else None
+            user, _ = await auth.ensure_primary_admin(session, settings.admin_username, pw, now)
+            await session.commit()
+            return user
+        token = ws.cookies.get(SESSION_COOKIE)
+        found = await auth.resolve_session(session, token, now) if token else None
+        return found[1] if found else None
+
+
 @router.websocket("/stream")
 async def stream(ws: WebSocket) -> None:
-    await ws.accept()
     settings: Settings = ws.app.state.settings
+    if not origin_ok(settings, ws.headers.get("origin")):
+        await ws.close(CLOSE_UNAUTHORIZED, "wrong origin")
+        return
+    await ws.accept()
     redis: Redis | None = ws.app.state.redis
     try:
         first = await asyncio.wait_for(ws.receive_json(), AUTH_TIMEOUT)
     except (TimeoutError, json.JSONDecodeError, ValueError, WebSocketDisconnect):
         await ws.close(CLOSE_UNAUTHORIZED, "auth required")
         return
-    key = first.get("key") if isinstance(first, dict) else None
-    expected = settings.api_key.get_secret_value()
-    if (
-        not isinstance(first, dict)
-        or first.get("action") != "auth"
-        or not isinstance(key, str)
-        or not secrets.compare_digest(key.encode(), expected.encode())
-    ):
+    user = await _who(ws, first)
+    if user is None:
         await ws.send_json({"type": "error", "error": "unauthorized"})
         await ws.close(CLOSE_UNAUTHORIZED, "unauthorized")
         return
@@ -246,5 +287,24 @@ async def stream(ws: WebSocket) -> None:
         await ws.send_json({"type": "error", "error": "live data unavailable (no Redis)"})
         await ws.close(1011)
         return
-    await ws.send_json({"type": "auth", "ok": True})
-    await StreamSession(ws, redis).run()
+    open_streams: dict[str, int] = ws.app.state.open_streams
+    if open_streams.get(user.id, 0) >= settings.ws_max_per_user:
+        await ws.send_json({"type": "error", "error": "too many open connections"})
+        await ws.close(1008, "too many connections")
+        return
+    open_streams[user.id] = open_streams.get(user.id, 0) + 1
+    maker: async_sessionmaker[AsyncSession] = ws.app.state.sessionmaker
+
+    async def may_watch(account_id: str) -> bool:
+        async with maker() as session:
+            return await auth.owns_account(session, user, account_id)
+
+    try:
+        await ws.send_json({"type": "auth", "ok": True})
+        await StreamSession(ws, redis, may_watch).run()
+    finally:
+        left = open_streams.get(user.id, 1) - 1
+        if left > 0:
+            open_streams[user.id] = left
+        else:
+            open_streams.pop(user.id, None)

@@ -47,6 +47,76 @@ async def _seed(source: Source, if_empty: bool) -> int:
     return 0
 
 
+async def _users(args: argparse.Namespace) -> int:
+    """``voidtrader users bootstrap|set-password|list|signup``."""
+    import getpass
+    import os
+    from datetime import UTC, datetime
+
+    from voidtrader.auth import passwords
+    from voidtrader.auth import service as auth
+
+    settings = get_settings()
+    now = datetime.now(UTC)
+    engine = make_engine(settings.database_url)
+    try:
+        async with make_sessionmaker(engine)() as session:
+            if args.users_cmd == "bootstrap":
+                pw = settings.admin_password.get_secret_value() if settings.admin_password else None
+                user, generated = await auth.ensure_primary_admin(
+                    session, settings.admin_username, pw, now, generate_password=True
+                )
+                await auth.claim_orphans(session, user)
+                await session.commit()
+                if generated:
+                    bar = "=" * 64
+                    print(
+                        f"{bar}\nCreated the admin user {user.username!r} with password:\n\n"
+                        f"    {generated}\n\nSign in and change it (Profile), or run\n"
+                        f"    voidtrader users set-password {user.username}\n{bar}",
+                        flush=True,
+                    )
+                else:
+                    print(f"admin user: {user.username}")
+                return 0
+            if args.users_cmd == "set-password":
+                target = await auth.by_username(session, args.username)
+                if target is None:
+                    print(f"no user {args.username!r}", file=sys.stderr)
+                    return 1
+                new = os.environ.get("VT_NEW_PASSWORD") or getpass.getpass("New password: ")
+                if (problem := passwords.password_problem(new, target.username)) is not None:
+                    print(f"refused: {problem}", file=sys.stderr)
+                    return 1
+                await auth.set_password(session, target, passwords.hash_password(new), now)
+                target.is_active = True
+                await auth.revoke_sessions(session, target.id)
+                await auth.audit(session, "password_reset_cli", target=target.username)
+                await session.commit()
+                print(f"password set for {target.username}; their other sessions were signed out")
+                return 0
+            if args.users_cmd == "signup":
+                on = args.state == "on"
+                await auth.update_settings(session, {"signup_enabled": on})
+                await auth.audit(session, "settings_changed_cli", signup_enabled=on)
+                await session.commit()
+                print(f"sign-ups are now {'open' if on else 'closed'}")
+                return 0
+            for u in await auth.list_users(session):
+                flags = [u.role]
+                if u.is_primary:
+                    flags.append("primary")
+                if not u.is_active:
+                    flags.append("disabled")
+                if u.can_run_code:
+                    flags.append("code")
+                last = u.last_login_at.isoformat(timespec="minutes") if u.last_login_at else "-"
+                print(f"{u.username:<32} {','.join(flags):<28} last sign-in {last}")
+            return 0
+    finally:
+        await engine.dispose()
+
+
 async def _assets() -> int:
     from voidtrader.refdata.alpaca_assets import sync_alpaca_assets
 
@@ -244,6 +314,19 @@ def main(argv: list[str] | None = None) -> int:
         "corporate-actions", help="fetch split/dividend/merger announcements from Alpaca"
     )
 
+    p_users = sub.add_parser("users", help="manage sign-in users")
+    users_sub = p_users.add_subparsers(dest="users_cmd", required=True)
+    users_sub.add_parser(
+        "bootstrap", help="create the primary admin if missing; give it ownerless data"
+    )
+    p_pw = users_sub.add_parser(
+        "set-password", help="set a user's password (prompts, or reads VT_NEW_PASSWORD)"
+    )
+    p_pw.add_argument("username")
+    users_sub.add_parser("list", help="list users")
+    p_su = users_sub.add_parser("signup", help="open or close public sign-ups")
+    p_su.add_argument("state", choices=["on", "off"])
+
     p_bt = sub.add_parser(
         "backtest",
         help="run a strategy over historical data",
@@ -276,6 +359,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "backtest":
         logging.getLogger().setLevel(logging.WARNING)
         return asyncio.run(_backtest(args))
+    if args.command == "users":
+        logging.getLogger().setLevel(logging.WARNING)
+        return asyncio.run(_users(args))
     if args.command == "seed":
         return asyncio.run(_seed(args.source, args.if_empty))
     if args.command == "assets":

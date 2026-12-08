@@ -67,15 +67,31 @@ function json(body: unknown, status = 200) {
   return Promise.resolve(new Response(JSON.stringify(body), { status }));
 }
 
-function mockBackend(validKey: string) {
+const ME = {
+  id: "u1", username: "alice", display_name: null, role: "user", is_admin: false,
+  can_run_code: false, created_at: "2026-01-01T00:00:00Z", last_login_at: null,
+};
+
+/** A fake backend with a session: signed in after /auth/login with `password`. */
+function mockBackend(password: string, signedIn = false) {
+  let session = signedIn;
   return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const url = new URL(String(input));
-    const key = new Headers(init?.headers).get("X-API-Key");
     const path = url.pathname.replace("/api/v1", "");
     if (path === "/health")
       return json({ status: "ok", version: "0.1.0", env: "test", checks: { database: "ok" } });
-    if (key !== validKey) return json({ detail: "invalid or missing API key" }, 401);
-    if (path === "/auth/check") return json({ ok: true });
+    if (path === "/auth/config")
+      return json({ signup_enabled: true, signup_requires_approval: false, site_notice: "",
+                    password_min_length: 10 });
+    if (path === "/auth/login") {
+      const body = JSON.parse(String(init?.body)) as { password: string };
+      if (body.password !== password)
+        return json({ detail: "wrong username or password" }, 401);
+      session = true;
+      return json(ME);
+    }
+    if (!session) return json({ detail: "sign in first" }, 401);
+    if (path === "/auth/me") return json(ME);
     if (path === "/instruments") return json([AAPL]);
     if (path === "/instruments/btc") return json(BTC);
     if (path === "/watchlists") return json([WATCHLIST]);
@@ -126,27 +142,30 @@ afterEach(() => {
 
 describe("App", () => {
   it("signs in, shows the live watchlist and chart, then searches markets", async () => {
-    mockBackend("secret");
+    mockBackend("secret password");
     const user = userEvent.setup();
     renderApp();
 
-    const input = await screen.findByLabelText("API key");
+    await user.type(await screen.findByLabelText("Username"), "alice");
+    const input = screen.getByLabelText("Password");
     await user.type(input, "wrong");
     await user.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(await screen.findByText("That API key was rejected.")).toBeInTheDocument();
+    expect(await screen.findByText("wrong username or password")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create an account" })).toBeInTheDocument();
 
     await user.clear(input);
-    await user.type(input, "secret");
+    await user.type(input, "secret password");
     await user.click(screen.getByRole("button", { name: "Sign in" }));
 
     // Trade workspace: chart header for the first watchlist symbol.
     expect(await screen.findByRole("heading", { name: "BTC-USD" })).toBeInTheDocument();
-    expect(localStorage.getItem("voidtrader.apiKey")).toBe("secret");
+    expect(screen.getByRole("link", { name: "alice" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Admin" })).toBeNull();
 
-    // Live stream: authenticates, subscribes, and renders a pushed quote.
+    // Live stream: authenticates (by the session cookie), subscribes, renders a pushed quote.
     const ws = FakeSocket.instances.at(-1)!;
     act(() => ws.open());
-    expect(ws.sent[0]).toEqual({ action: "auth", key: "secret" });
+    expect(ws.sent[0]).toEqual({ action: "auth" });
     act(() => ws.receive({ type: "auth", ok: true }));
     expect(ws.sent).toContainEqual({ action: "subscribe", instruments: ["btc"] });
     act(() =>
@@ -187,11 +206,15 @@ describe("App", () => {
     expect(screen.getByText("Stock")).toBeInTheDocument();
   });
 
-  it("signs out when the stored key stops working", async () => {
-    localStorage.setItem("voidtrader.apiKey", "stale");
-    mockBackend("secret");
+  it("shows the sign-in page when the session has ended", async () => {
+    mockBackend("secret password");
+    renderApp("/portfolio");
+    expect(await screen.findByLabelText("Username")).toBeInTheDocument();
+  });
+
+  it("stays signed in with a live session", async () => {
+    mockBackend("secret password", true);
     renderApp();
-    expect(await screen.findByLabelText("API key")).toBeInTheDocument();
-    expect(localStorage.getItem("voidtrader.apiKey")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "BTC-USD" })).toBeInTheDocument();
   });
 });

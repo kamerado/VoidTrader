@@ -27,6 +27,17 @@ bot's live period in the backtester and compares the fills (6c). What's left is 
 week of unattended live trading that the check finds consistent.
 See the [roadmap](docs/05-roadmap.md).
 
+## Hosting a public demo
+
+The **`demo` branch** (releases tagged `v*-demo`) is a multi-user edition for putting VoidTrader on
+a server for other people: username/password sign-in, per-user data, an **Admin** page with a
+sign-up on/off switch, user management, per-user limits and an activity log, plus hardened
+Docker settings (`docker-compose.demo.yml`). Strategy code is limited to the built-in library unless
+the admin allows a user to write their own. See [docs/07-hosting-a-demo.md](docs/07-hosting-a-demo.md).
+
+On the demo branch the web UI signs in with a username and password (the first admin is created on
+first start; see the guide) instead of `VT_API_KEY`.
+
 ## Getting started
 
 Works on **Linux, macOS and Windows**. You need **Docker** (Docker Desktop on Windows/macOS,
@@ -52,7 +63,9 @@ docker compose up --build -d
 First start runs database migrations and downloads the instrument list (falls back to a small
 built-in list if offline).
 
-**3. Open** <http://localhost:8080> and sign in with the `VT_API_KEY` from `.env`.
+**3. Open** <http://localhost:8080> and sign in as `admin` with the password from `VT_ADMIN_PASSWORD`
+in `.env`, or, if you left it empty, the one printed once by `docker compose logs backend | grep -A3 "Created the admin"`.
+(`VT_API_KEY` still works for scripts, as the admin.)
 API docs: <http://localhost:8000/api/v1/docs>.
 
 Stop with `docker compose down` (add `-v` to also delete the database).
@@ -299,6 +312,7 @@ Docker stack on Linux as a smoke test.
 | [04 — Bots & strategies](docs/04-bots-and-strategies.md) | How real platforms do bots, strategy lifecycle, backtesting pitfalls, our SDK design |
 | [05 — Roadmap](docs/05-roadmap.md) | Phased plan with acceptance criteria. MVP = Phases 0–3 |
 | [06 — Glossary](docs/06-glossary.md) | Trading terms in plain English |
+| [07 — Hosting a demo](docs/07-hosting-a-demo.md) | Multi-user demo server: sign-in, admin, limits, security checklist |
 
 ## Stack
 Python 3.13+ + FastAPI + SQLAlchemy · PostgreSQL/TimescaleDB · Redis · TypeScript + React + Vite ·

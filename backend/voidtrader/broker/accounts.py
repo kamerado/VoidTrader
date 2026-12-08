@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +40,7 @@ async def create_account(
     now: datetime,
     currency: str = "USD",
     type_: AccountType = AccountType.CASH,
+    owner_id: str | None = None,
 ) -> Account:
     if not 0 < starting_balance <= MAX_BALANCE:
         raise ValueError("starting balance must be between 0 and 1,000,000,000")
@@ -49,6 +51,7 @@ async def create_account(
         starting_balance=starting_balance,
         type=type_,
         settings={},
+        owner_id=owner_id,
     )
     session.add(acct)
     await session.flush()
@@ -65,8 +68,14 @@ async def create_account(
     return acct
 
 
-async def list_accounts(session: AsyncSession) -> Sequence[Account]:
-    return (await session.execute(select(Account).order_by(Account.created_at))).scalars().all()
+async def list_accounts(session: AsyncSession, user: Any = None) -> Sequence[Account]:
+    """Every account, or only ``user``'s (a ``voidtrader.auth.models.User``)."""
+    stmt = select(Account).order_by(Account.created_at)
+    if user is not None:
+        from voidtrader.auth.service import owned
+
+        stmt = stmt.where(owned(Account.owner_id, user))
+    return (await session.execute(stmt)).scalars().all()
 
 
 async def ensure_default_account(

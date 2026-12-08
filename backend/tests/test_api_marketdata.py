@@ -215,17 +215,24 @@ def test_stream_quotes_bars_and_conflation(ws_app):
 def test_stream_account_updates_are_never_conflated(ws_app):
     app, tc = ws_app
     redis = app.state.redis
+    acct = tc.post(
+        "/api/v1/accounts",
+        json={"name": "Mine", "starting_balance": "1000"},
+        headers={"X-API-Key": TEST_KEY},
+    ).json()["id"]
     with tc.websocket_connect("/api/v1/stream") as ws:
         ws.send_json({"action": "auth", "key": TEST_KEY})
         assert ws.receive_json()["type"] == "auth"
-        ws.send_json({"action": "subscribe_account", "account_id": "acct-1"})
+        ws.send_json({"action": "subscribe_account", "account_id": "someone-elses"})
+        assert ws.receive_json() == {"type": "error", "error": "account not found"}
+        ws.send_json({"action": "subscribe_account", "account_id": acct})
         ws.send_json({"action": "ping"})
         assert ws.receive_json() == {"type": "pong"}
 
         async def burst():
             for status in ("new", "partially_filled", "filled"):
                 await redis.publish(
-                    "acct:acct-1",
+                    f"acct:{acct}",
                     json.dumps({"type": "order", "order": {"id": "o1", "status": status}}),
                 )
 

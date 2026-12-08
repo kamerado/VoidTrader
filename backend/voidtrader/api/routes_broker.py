@@ -19,8 +19,10 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from sqlalchemy import or_, select
 
-from voidtrader.api.deps import SessionDep, require_api_key
+from voidtrader.api.deps import CurrentUser, SessionDep, require_api_key
 from voidtrader.api.schemas import DecimalStr, InstrumentOut
+from voidtrader.auth import service as auth
+from voidtrader.auth.models import User
 from voidtrader.broker import accounts as acct_svc
 from voidtrader.broker import oms
 from voidtrader.broker.config import BrokerConfig, QuoteView
@@ -101,9 +103,9 @@ async def wait_for_quote(
     return None
 
 
-async def _account(session: SessionDep, account_id: str) -> Account:
+async def _account(session: SessionDep, account_id: str, user: User) -> Account:
     acct = await session.get(Account, account_id)
-    if acct is None:
+    if acct is None or not auth.owns(acct.owner_id, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "account not found")
     return acct
 
@@ -456,29 +458,46 @@ async def _position_quotes(
 
 
 @router.get("/accounts", response_model=list[AccountOut])
-async def list_accounts(request: Request, session: SessionDep) -> list[AccountOut]:
-    return [await _summary(request, session, a) for a in await acct_svc.list_accounts(session)]
+async def list_accounts(
+    request: Request, session: SessionDep, user: CurrentUser
+) -> list[AccountOut]:
+    return [
+        await _summary(request, session, a) for a in await acct_svc.list_accounts(session, user)
+    ]
 
 
 @router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED)
-async def create_account(body: AccountIn, request: Request, session: SessionDep) -> AccountOut:
+async def create_account(
+    body: AccountIn, request: Request, session: SessionDep, user: CurrentUser
+) -> AccountOut:
+    try:
+        await auth.check_quota(session, user, "accounts")
+    except auth.QuotaExceeded as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     acct = await acct_svc.create_account(
-        session, body.name, body.starting_balance, _clock(request).now(), type_=body.type
+        session,
+        body.name,
+        body.starting_balance,
+        _clock(request).now(),
+        type_=body.type,
+        owner_id=user.id,
     )
     return await _summary(request, session, acct)
 
 
 @router.get("/accounts/{account_id}", response_model=AccountOut)
-async def get_account(account_id: str, request: Request, session: SessionDep) -> AccountOut:
-    return await _summary(request, session, await _account(session, account_id))
+async def get_account(
+    account_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> AccountOut:
+    return await _summary(request, session, await _account(session, account_id, user))
 
 
 @router.patch("/accounts/{account_id}", response_model=AccountOut)
 async def rename_account(
-    account_id: str, body: AccountRenameIn, request: Request, session: SessionDep
+    account_id: str, body: AccountRenameIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> AccountOut:
     """Rename the account and/or switch it between cash and margin."""
-    acct = await _account(session, account_id)
+    acct = await _account(session, account_id, user)
     if body.name is not None:
         acct.name = body.name.strip()
         await session.commit()
@@ -488,14 +507,16 @@ async def rename_account(
         except ValueError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
         await publish_account_changed(request.app.state.redis, account_id)
-    return await _summary(request, session, await _account(session, account_id))
+    return await _summary(request, session, await _account(session, account_id, user))
 
 
 @router.delete("/accounts/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_account(account_id: str, request: Request, session: SessionDep) -> Response:
+async def delete_account(
+    account_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> Response:
     """Permanently delete an account and all its orders, fills and history."""
-    acct = await _account(session, account_id)
-    if len(await acct_svc.list_accounts(session)) <= 1:
+    acct = await _account(session, account_id, user)
+    if len(await acct_svc.list_accounts(session, user)) <= 1:
         raise HTTPException(status.HTTP_409_CONFLICT, "cannot delete the only account")
     open_ids = list(
         (
@@ -518,10 +539,11 @@ async def account_equity(
     account_id: str,
     request: Request,
     session: SessionDep,
+    user: CurrentUser,
     range_: Annotated[Literal["1d", "1w", "1m", "3m", "all"], Query(alias="range")] = "1w",
 ) -> list[EquityPointOut]:
     """Equity over time (one snapshot a minute, thinned to <=500 points), plus a live point."""
-    acct = await _account(session, account_id)
+    acct = await _account(session, account_id, user)
     now = _clock(request).now()
     days = {"1d": 1, "1w": 7, "1m": 30, "3m": 90}.get(range_)
     since = now - timedelta(days=days) if days else None
@@ -563,34 +585,38 @@ async def broker_config(request: Request) -> BrokerConfigOut:
 
 @router.post("/accounts/{account_id}/deposit", response_model=AccountOut)
 async def deposit(
-    account_id: str, body: AmountIn, request: Request, session: SessionDep
+    account_id: str, body: AmountIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> AccountOut:
-    await _account(session, account_id)
+    await _account(session, account_id, user)
     try:
         await acct_svc.deposit(session, account_id, body.amount, _clock(request).now())
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     await publish_account_changed(request.app.state.redis, account_id)
-    return await get_account(account_id, request, session)
+    return await get_account(account_id, request, session, user)
 
 
 @router.post("/accounts/{account_id}/reset", response_model=AccountOut)
-async def reset(account_id: str, request: Request, session: SessionDep) -> AccountOut:
+async def reset(
+    account_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> AccountOut:
     """Cancel working orders, close all positions without trading, restore the starting
     balance. Order and fill history is kept."""
-    await _account(session, account_id)
+    await _account(session, account_id, user)
     canceled = await acct_svc.reset_account(session, account_id, _clock(request).now())
     redis = request.app.state.redis
     for o in canceled:
         await notify_engine(redis, o.id)
         await publish_order(redis, o)
     await publish_account_changed(redis, account_id)
-    return await get_account(account_id, request, session)
+    return await get_account(account_id, request, session, user)
 
 
 @router.get("/accounts/{account_id}/positions", response_model=list[PositionOut])
-async def positions(account_id: str, request: Request, session: SessionDep) -> list[PositionOut]:
-    v = await _valued(request, session, await _account(session, account_id))
+async def positions(
+    account_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> list[PositionOut]:
+    v = await _valued(request, session, await _account(session, account_id, user))
     out = []
     for pv in v.positions:
         p = pv.position
@@ -618,10 +644,13 @@ async def positions(account_id: str, request: Request, session: SessionDep) -> l
 
 @router.get("/accounts/{account_id}/activity", response_model=list[ActivityOut])
 async def activity(
-    account_id: str, session: SessionDep, limit: Annotated[int, Query(ge=1, le=1000)] = 200
+    account_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
 ) -> list[ActivityOut]:
     """Ledger entries, newest first — every cash movement, with the trade that caused it."""
-    await _account(session, account_id)
+    await _account(session, account_id, user)
     rows = (
         (
             await session.execute(
@@ -652,10 +681,13 @@ async def activity(
 
 @router.get("/accounts/{account_id}/corporate-actions", response_model=list[CorporateEntryOut])
 async def account_corporate_actions(
-    account_id: str, session: SessionDep, limit: Annotated[int, Query(ge=1, le=500)] = 100
+    account_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[CorporateEntryOut]:
     """Splits, dividends, symbol changes, mergers … applied to this account, newest first."""
-    await _account(session, account_id)
+    await _account(session, account_id, user)
     rows = (
         (
             await session.execute(
@@ -691,7 +723,7 @@ async def account_corporate_actions(
     "/instruments/{instrument_id}/corporate-actions", response_model=list[CorporateActionOut]
 )
 async def instrument_corporate_actions(
-    instrument_id: str, request: Request, session: SessionDep
+    instrument_id: str, request: Request, session: SessionDep, user: CurrentUser
 ) -> list[CorporateActionOut]:
     """Announced and recent events for a stock: upcoming dividends, splits, mergers."""
     inst = await session.get(Instrument, instrument_id)
@@ -769,9 +801,9 @@ class PlacedOut(OrderOut):
     },
 )
 async def place_order(
-    body: OrderIn, request: Request, response: Response, session: SessionDep
+    body: OrderIn, request: Request, response: Response, session: SessionDep, user: CurrentUser
 ) -> Any:
-    await _account(session, body.account_id)
+    await _account(session, body.account_id, user)
     redis = request.app.state.redis
     if body.type is OrderType.MARKET:
         quote = await wait_for_quote(redis, body.instrument_id)
@@ -826,10 +858,12 @@ async def place_order(
 @router.get("/orders", response_model=list[OrderOut])
 async def list_orders(
     session: SessionDep,
+    user: CurrentUser,
     account_id: str,
     status_filter: Annotated[Literal["open", "closed", "all"], Query(alias="status")] = "all",
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[dict[str, Any]]:
+    await _account(session, account_id, user)
     stmt = select(Order).where(Order.account_id == account_id)
     if status_filter == "open":
         stmt = stmt.where(Order.status.in_(PENDING_STATUSES))  # incl. held bracket legs
@@ -840,9 +874,9 @@ async def list_orders(
 
 
 @router.get("/orders/{order_id}", response_model=OrderDetailOut)
-async def get_order(order_id: str, session: SessionDep) -> dict[str, Any]:
+async def get_order(order_id: str, session: SessionDep, user: CurrentUser) -> dict[str, Any]:
     order = await session.get(Order, order_id)
-    if order is None:
+    if order is None or not await auth.owns_account(session, user, order.account_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "order not found")
     events = (
         (
@@ -874,16 +908,18 @@ async def get_order(order_id: str, session: SessionDep) -> dict[str, Any]:
     }
 
 
-async def _owner(session: SessionDep, order_id: str) -> str:
+async def _owner(session: SessionDep, order_id: str, user: User) -> str:
     order = await session.get(Order, order_id)
-    if order is None:
+    if order is None or not await auth.owns_account(session, user, order.account_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "order not found")
     return order.account_id
 
 
 @router.delete("/orders/{order_id}", response_model=OrderOut)
-async def cancel_order(order_id: str, request: Request, session: SessionDep) -> dict[str, Any]:
-    account_id = await _owner(session, order_id)
+async def cancel_order(
+    order_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> dict[str, Any]:
+    account_id = await _owner(session, order_id, user)
     try:
         order, changed = await oms.cancel_order(
             session, account_id, order_id, _clock(request).now()
@@ -899,9 +935,9 @@ async def cancel_order(order_id: str, request: Request, session: SessionDep) -> 
 
 @router.patch("/orders/{order_id}", response_model=OrderOut)
 async def replace_order(
-    order_id: str, body: ReplaceIn, request: Request, session: SessionDep
+    order_id: str, body: ReplaceIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> dict[str, Any]:
-    account_id = await _owner(session, order_id)
+    account_id = await _owner(session, order_id, user)
     redis = request.app.state.redis
     order = await session.get(Order, order_id)
     assert order is not None
@@ -930,8 +966,12 @@ async def replace_order(
 
 @router.get("/fills", response_model=list[FillOut])
 async def list_fills(
-    session: SessionDep, account_id: str, limit: Annotated[int, Query(ge=1, le=1000)] = 200
+    session: SessionDep,
+    user: CurrentUser,
+    account_id: str,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
 ) -> list[dict[str, Any]]:
+    await _account(session, account_id, user)
     rows = (
         await session.execute(
             select(Fill, Order)

@@ -15,9 +15,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from voidtrader.api.deps import SessionDep, require_api_key
+from voidtrader.api.deps import CurrentUser, SessionDep, require_api_key
 from voidtrader.api.routes_backtest import RunDetail, RunOut, _cast_value, _runner
 from voidtrader.api.routes_broker import get_quotes
+from voidtrader.auth import service as auth
+from voidtrader.auth.models import User
 from voidtrader.backtest.introspect import inspect_code
 from voidtrader.backtest.models import BacktestRun, RunStatus, StrategyCode
 from voidtrader.backtest.runner import report_path
@@ -138,17 +140,18 @@ def _cfg(request: Request) -> BrokerConfig:
     return cfg
 
 
-async def _bot(session: SessionDep, bot_id: str) -> Bot:
+async def _bot(session: SessionDep, bot_id: str, user: User) -> Bot:
     bot = await session.get(Bot, bot_id)
-    if bot is None:
+    if bot is None or not await auth.owns_account(session, user, bot.account_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "bot not found")
     return bot
 
 
 def _check_code(
-    code: str, class_name: str | None, params: dict[str, Any]
+    code: str, class_name: str | None, params: dict[str, Any], user: User
 ) -> tuple[str, dict[str, Any]]:
     """The class to run and the parameters cast to their declared types."""
+    _code_ok(user, code)
     info = inspect_code(code)
     if info.error is not None:
         where = f"line {info.error.line}: " if info.error.line else ""
@@ -168,6 +171,20 @@ def _check_code(
         )
     assert chosen is not None
     return chosen, {k: _cast_value(k, declared[k].type, v) for k, v in params.items()}
+
+
+def _code_ok(user: User, code: str) -> None:
+    try:
+        auth.check_code(user, code)
+    except auth.CodeNotAllowed as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+
+
+async def _quota(session: SessionDep, user: User, what: str) -> None:
+    try:
+        await auth.check_quota(session, user, what)
+    except auth.QuotaExceeded as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
 
 
 def _guardrails(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -214,10 +231,12 @@ async def _busy_account(
     return next((b for b in rows if b.desired == "running" or b.status in ACTIVE), None)
 
 
-async def _start(request: Request, session: SessionDep, bot: Bot) -> None:
+async def _start(request: Request, session: SessionDep, bot: Bot, user: User) -> None:
     settings = request.app.state.settings
     if bot.desired == "running" and bot.status in ACTIVE:
         return
+    _code_ok(user, bot.code)
+    await _quota(session, user, "running bots")
     other = await _busy_account(session, bot.account_id, bot.id)
     if other is not None:
         raise HTTPException(
@@ -282,13 +301,26 @@ async def _stop(
 
 
 @router.get("/bots", response_model=list[BotOut])
-async def list_bots(request: Request, session: SessionDep) -> list[BotOut]:
-    bots = (await session.execute(select(Bot).order_by(Bot.created_at))).scalars().all()
+async def list_bots(request: Request, session: SessionDep, user: CurrentUser) -> list[BotOut]:
+    bots = (
+        (
+            await session.execute(
+                select(Bot)
+                .join(Account, Account.id == Bot.account_id)
+                .where(auth.owned(Account.owner_id, user))
+                .order_by(Bot.created_at)
+            )
+        )
+        .scalars()
+        .all()
+    )
     return [await _out(request, session, b) for b in bots]
 
 
 @router.post("/bots", response_model=BotDetailOut, status_code=status.HTTP_201_CREATED)
-async def create_bot(body: BotIn, request: Request, session: SessionDep) -> BotOut:
+async def create_bot(
+    body: BotIn, request: Request, session: SessionDep, user: CurrentUser
+) -> BotOut:
     if (body.strategy_id is None) == (body.run_id is None):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "give strategy_id or run_id")
     params: dict[str, Any] = {}
@@ -296,19 +328,19 @@ async def create_bot(body: BotIn, request: Request, session: SessionDep) -> BotO
     strategy_id: str | None = None
     if body.run_id is not None:
         run = await session.get(BacktestRun, body.run_id)
-        if run is None:
+        if run is None or not auth.owns(run.owner_id, user):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "backtest not found")
         code, strategy_id = run.code, run.strategy_id
         class_name = class_name or run.class_name
         params = dict(run.params)
     else:
         strat = await session.get(StrategyCode, body.strategy_id)
-        if strat is None:
+        if strat is None or not auth.owns(strat.owner_id, user):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "strategy not found")
         code, strategy_id = strat.code, strat.id
     if body.params is not None:
         params = {**params, **body.params}
-    class_name, params = _check_code(code, class_name, params)
+    class_name, params = _check_code(code, class_name, params, user)
     guardrails = _guardrails(body.guardrails)
 
     now = _clock(request).now()
@@ -316,7 +348,7 @@ async def create_bot(body: BotIn, request: Request, session: SessionDep) -> BotO
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "give account_id or new_account")
     if body.account_id is not None:
         acct = await session.get(Account, body.account_id)
-        if acct is None:
+        if acct is None or not auth.owns(acct.owner_id, user):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "account not found")
         if (other := await _busy_account(session, acct.id)) is not None:
             raise HTTPException(
@@ -325,8 +357,14 @@ async def create_bot(body: BotIn, request: Request, session: SessionDep) -> BotO
     else:
         assert body.new_account is not None
         na = body.new_account
+        await _quota(session, user, "accounts")
         acct = await acct_svc.create_account(
-            session, na.name or f"Bot: {body.name}", Decimal(str(na.cash)), now, type_=na.type
+            session,
+            na.name or f"Bot: {body.name}",
+            Decimal(str(na.cash)),
+            now,
+            type_=na.type,
+            owner_id=user.id,
         )
     bot = Bot(
         name=body.name.strip(),
@@ -346,18 +384,20 @@ async def create_bot(body: BotIn, request: Request, session: SessionDep) -> BotO
     session.add(bot)
     await session.commit()
     if body.start:
-        await _start(request, session, bot)
+        await _start(request, session, bot, user)
     return await _out(request, session, bot, detail=True)
 
 
 @router.get("/bots/{bot_id}", response_model=BotDetailOut)
-async def get_bot(bot_id: str, request: Request, session: SessionDep) -> BotOut:
-    return await _out(request, session, await _bot(session, bot_id), detail=True)
+async def get_bot(bot_id: str, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
+    return await _out(request, session, await _bot(session, bot_id, user), detail=True)
 
 
 @router.patch("/bots/{bot_id}", response_model=BotDetailOut)
-async def update_bot(bot_id: str, body: BotPatch, request: Request, session: SessionDep) -> BotOut:
-    bot = await _bot(session, bot_id)
+async def update_bot(
+    bot_id: str, body: BotPatch, request: Request, session: SessionDep, user: CurrentUser
+) -> BotOut:
+    bot = await _bot(session, bot_id, user)
     changes_run = (
         body.params is not None
         or body.guardrails is not None
@@ -372,12 +412,12 @@ async def update_bot(bot_id: str, body: BotPatch, request: Request, session: Ses
     code = bot.code
     if body.refresh_code:
         strat = await session.get(StrategyCode, bot.strategy_id) if bot.strategy_id else None
-        if strat is None:
+        if strat is None or not auth.owns(strat.owner_id, user):
             raise HTTPException(status.HTTP_409_CONFLICT, "the saved strategy no longer exists")
         code = strat.code
     if body.params is not None or body.refresh_code:
         params = body.params if body.params is not None else bot.params
-        bot.class_name, bot.params = _check_code(code, bot.class_name, params)
+        bot.class_name, bot.params = _check_code(code, bot.class_name, params, user)
         bot.code = code
     if body.guardrails is not None:
         bot.guardrails = _guardrails(body.guardrails)
@@ -390,9 +430,11 @@ async def update_bot(bot_id: str, body: BotPatch, request: Request, session: Ses
 
 
 @router.delete("/bots/{bot_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_bot(bot_id: str, request: Request, session: SessionDep) -> Response:
+async def delete_bot(
+    bot_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> Response:
     """Delete a stopped bot and its logs. Its account (and trade history) stays."""
-    bot = await _bot(session, bot_id)
+    bot = await _bot(session, bot_id, user)
     gone = service.is_stale(bot, _clock(request).now())  # nothing is running it any more
     if bot.desired == "running" or (bot.status in ACTIVE and not gone):
         raise HTTPException(status.HTTP_409_CONFLICT, "stop the bot first")
@@ -412,17 +454,23 @@ async def delete_bot(bot_id: str, request: Request, session: SessionDep) -> Resp
 
 
 @router.post("/bots/{bot_id}/start", response_model=BotDetailOut)
-async def start_bot(bot_id: str, request: Request, session: SessionDep) -> BotOut:
-    bot = await _bot(session, bot_id)
-    await _start(request, session, bot)
+async def start_bot(
+    bot_id: str, request: Request, session: SessionDep, user: CurrentUser
+) -> BotOut:
+    bot = await _bot(session, bot_id, user)
+    await _start(request, session, bot, user)
     return await _out(request, session, bot, detail=True)
 
 
 @router.post("/bots/{bot_id}/stop", response_model=BotDetailOut)
 async def stop_bot(
-    bot_id: str, request: Request, session: SessionDep, body: StopIn | None = None
+    bot_id: str,
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
+    body: StopIn | None = None,
 ) -> BotOut:
-    bot = await _bot(session, bot_id)
+    bot = await _bot(session, bot_id, user)
     flatten = bool(body and body.flatten)
     await _stop(
         request, session, bot, flatten, "Stopped by you" + (", positions closed" if flatten else "")
@@ -432,10 +480,24 @@ async def stop_bot(
 
 
 @router.post("/bots/stop-all", response_model=StopAllOut)
-async def stop_all(request: Request, session: SessionDep, body: StopIn | None = None) -> StopAllOut:
-    """The kill switch: stop every bot (and optionally close all their positions)."""
+async def stop_all(
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
+    body: StopIn | None = None,
+    everyone: bool = False,
+) -> StopAllOut:
+    """The kill switch: stop every bot of yours (and optionally close all their positions).
+    Admins can pass ``everyone=true`` to stop every bot on the server."""
     flatten = bool(body and body.flatten)
-    bots = (await session.execute(select(Bot))).scalars().all()
+    if everyone and not user.is_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "admins only")
+    stmt = select(Bot)
+    if not everyone:
+        stmt = stmt.join(Account, Account.id == Bot.account_id).where(
+            auth.owned(Account.owner_id, user)
+        )
+    bots = (await session.execute(stmt)).scalars().all()
     stopped, closed = 0, []
     for bot in bots:
         active = bot.desired == "running" or bot.status in ACTIVE
@@ -451,10 +513,11 @@ async def stop_all(request: Request, session: SessionDep, body: StopIn | None = 
 async def bot_logs(
     bot_id: str,
     session: SessionDep,
+    user: CurrentUser,
     after: Annotated[int | None, Query(description="only lines with a larger id")] = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 300,
 ) -> list[BotLog]:
-    await _bot(session, bot_id)
+    await _bot(session, bot_id, user)
     stmt = select(BotLog).where(BotLog.bot_id == bot_id)
     if after is not None:
         stmt = stmt.where(BotLog.id > after).order_by(BotLog.id).limit(limit)
@@ -467,11 +530,12 @@ async def bot_logs(
 async def bot_plots(
     bot_id: str,
     session: SessionDep,
+    user: CurrentUser,
     since: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=10_000)] = 2000,
 ) -> dict[str, list[tuple[datetime, float]]]:
     """Custom series the bot recorded with ``self.plot`` (newest ``limit`` points each)."""
-    await _bot(session, bot_id)
+    await _bot(session, bot_id, user)
     names = list(
         (
             await session.execute(select(BotPlot.name).where(BotPlot.bot_id == bot_id).distinct())
@@ -493,11 +557,12 @@ async def bot_plots(
 async def bot_orders(
     bot_id: str,
     session: SessionDep,
+    user: CurrentUser,
     status_filter: Annotated[Literal["open", "all"], Query(alias="status")] = "all",
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[dict[str, Any]]:
     """The bot's own orders, newest first, with the tag its code gave each."""
-    await _bot(session, bot_id)
+    await _bot(session, bot_id, user)
     stmt = (
         select(Order, BotOrder.tag)
         .join(BotOrder, BotOrder.order_id == Order.id)
@@ -514,12 +579,14 @@ async def bot_orders(
 
 @router.post("/bots/{bot_id}/checks", response_model=RunDetail, status_code=status.HTTP_201_CREATED)
 async def create_check(
-    bot_id: str, body: CheckIn, request: Request, session: SessionDep
+    bot_id: str, body: CheckIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> BacktestRun:
     """Replay a period of the bot's live trading in the backtester and compare the fills
     (runs in the background like a backtest; the result is in its report)."""
-    bot = await _bot(session, bot_id)
+    bot = await _bot(session, bot_id, user)
     runner = _runner(request)
+    _code_ok(user, bot.code)
+    await _quota(session, user, "queued or running backtests")
     try:
         prep = await consistency.prepare(
             session,
@@ -542,6 +609,7 @@ async def create_check(
         settings=prep["settings"],
         spec=prep["spec"],
         status=RunStatus.QUEUED,
+        owner_id=user.id,
     )
     session.add(run)
     await session.commit()
@@ -551,9 +619,12 @@ async def create_check(
 
 @router.get("/bots/{bot_id}/checks", response_model=list[RunOut])
 async def list_checks(
-    bot_id: str, session: SessionDep, limit: Annotated[int, Query(ge=1, le=100)] = 20
+    bot_id: str,
+    session: SessionDep,
+    user: CurrentUser,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[BacktestRun]:
-    await _bot(session, bot_id)
+    await _bot(session, bot_id, user)
     stmt = (
         select(BacktestRun)
         .where(BacktestRun.bot_id == bot_id, BacktestRun.kind == "replay")

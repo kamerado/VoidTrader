@@ -29,7 +29,8 @@ const barKey = (id: string, tf: Timeframe) => `${id}|${tf}`;
 
 export class StreamClient {
   private ws: WebSocket | null = null;
-  private apiKey: string | null = null;
+  /** Who the connection is for (the signed-in user's id); null = stopped. */
+  private owner: string | null = null;
   private retry = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -52,15 +53,16 @@ export class StreamClient {
 
   constructor(private readonly makeSocket: (url: string) => WebSocket = (u) => new WebSocket(u)) {}
 
-  start(apiKey: string): void {
-    if (this.apiKey === apiKey && this.ws) return;
+  /** Connect for the signed-in user (the browser's session cookie authenticates it). */
+  start(owner: string): void {
+    if (this.owner === owner && this.ws) return;
     this.stop();
-    this.apiKey = apiKey;
+    this.owner = owner;
     this.connect();
   }
 
   stop(): void {
-    this.apiKey = null;
+    this.owner = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     const ws = this.ws;
@@ -151,12 +153,12 @@ export class StreamClient {
   }
 
   private connect(): void {
-    if (!this.apiKey) return;
+    if (!this.owner) return;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const ws = this.makeSocket(`${proto}//${window.location.host}${API_BASE}/stream`);
     this.ws = ws;
     this.setState("connecting");
-    ws.onopen = () => ws.send(JSON.stringify({ action: "auth", key: this.apiKey }));
+    ws.onopen = () => ws.send(JSON.stringify({ action: "auth" }));
     ws.onmessage = (ev) => this.handle(ev.data as string);
     ws.onclose = (ev) => {
       if (this.ws !== ws) return; // superseded by stop()/start()

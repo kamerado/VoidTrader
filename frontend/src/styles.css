@@ -691,3 +691,34 @@ h1 .tag { font-size: 12px; vertical-align: middle; }
 .tag.check-live_only, .tag.check-backtest_only { color: var(--down); }
 .tag.check-bot_off { color: var(--muted); }
 .consistency .panel-head { display: flex; justify-content: space-between; align-items: center; }
+
+/* ---------------------------------------------------------------- users & admin */
+.site-notice {
+  padding: 6px 14px;
+  background: color-mix(in srgb, var(--warn) 14%, var(--panel));
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
+  color: var(--text);
+  font-size: 13px;
+}
+.login-card .site-notice { border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border)); border-radius: 6px; }
+.user-link { text-decoration: none; color: var(--text); }
+.profile-form { display: flex; flex-direction: column; gap: 10px; max-width: 360px; }
+.profile .pad p { margin: 0 0 6px; }
+.admin-settings { display: flex; flex-direction: column; gap: 14px; }
+.check-row { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.check-row input { margin-top: 3px; }
+.inline { display: flex; gap: 8px; align-items: center; }
+.inline input { flex: 1; min-width: 0; }
+.limits-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 6px 0 10px; }
+.stat-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.stat-tile { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+.stat-value { font-size: 20px; font-weight: 600; font-family: var(--mono); }
+.badge-warn { color: var(--warn); border-color: var(--warn); }
+.badge + .badge, strong + .badge, span + .badge { margin-left: 6px; }
+.danger-text { color: var(--down); }
+.admin .row-actions { white-space: nowrap; }
+.code-locked { border-color: var(--warn); }
+/* The nav scrolls instead of pushing the page wider (Admin link + user name). */
+.nav { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.topbar .btn-ghost { white-space: nowrap; }
+.user-link { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
