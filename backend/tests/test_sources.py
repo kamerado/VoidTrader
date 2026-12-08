@@ -349,11 +349,16 @@ async def test_alpaca_falls_back_to_iex_when_sip_is_refused():
 
 def test_registry_reads_the_history_feed():
     settings = Settings(
-        alpaca_key_id=SecretStr("k"), alpaca_secret_key=SecretStr("s"), alpaca_history_feed="iex"
+        api_key=SecretStr("x"),
+        alpaca_key_id=SecretStr("k"),
+        alpaca_secret_key=SecretStr("s"),
+        alpaca_history_feed="iex",
     )
     src = build_registry(settings).sources["alpaca"]
     assert isinstance(src, AlpacaSource) and src.history_feed == "iex" and src.feed == "iex"
     default = build_registry(
-        Settings(alpaca_key_id=SecretStr("k"), alpaca_secret_key=SecretStr("s"))
+        Settings(
+            api_key=SecretStr("x"), alpaca_key_id=SecretStr("k"), alpaca_secret_key=SecretStr("s")
+        )
     )
     assert default.sources["alpaca"].cache_key == "alpaca-sip"
